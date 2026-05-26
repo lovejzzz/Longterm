@@ -6,8 +6,19 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		86E33C4A2FC35FBC0001D630 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 86E33C1E2FC35FBB0001D630 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 86E33C252FC35FBB0001D630;
+			remoteInfo = "Longterm Gym";
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
-		86E33C262FC35FBB0001D630 /* Longterm Gym.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Longterm Gym.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		86E33C262FC35FBB0001D630 /* Longterm Gym.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "Longterm Gym.app"; path = Longterm.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		86E33C402FC35FBC0001D630 /* Longterm GymTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "Longterm GymTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -16,10 +27,22 @@
 			path = "Longterm Gym";
 			sourceTree = "<group>";
 		};
+		86E33C412FC35FBC0001D630 /* Longterm GymTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "Longterm GymTests";
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		86E33C232FC35FBB0001D630 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		86E33C422FC35FBC0001D630 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				86E33C282FC35FBB0001D630 /* Longterm Gym */,
+				86E33C412FC35FBC0001D630 /* Longterm GymTests */,
 				86E33C272FC35FBB0001D630 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				86E33C262FC35FBB0001D630 /* Longterm Gym.app */,
+				86E33C402FC35FBC0001D630 /* Longterm GymTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,6 +95,29 @@
 			productReference = 86E33C262FC35FBB0001D630 /* Longterm Gym.app */;
 			productType = "com.apple.product-type.application";
 		};
+		86E33C452FC35FBC0001D630 /* Longterm GymTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 86E33C482FC35FBC0001D630 /* Build configuration list for PBXNativeTarget "Longterm GymTests" */;
+			buildPhases = (
+				86E33C442FC35FBC0001D630 /* Sources */,
+				86E33C422FC35FBC0001D630 /* Frameworks */,
+				86E33C432FC35FBC0001D630 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				86E33C492FC35FBC0001D630 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				86E33C412FC35FBC0001D630 /* Longterm GymTests */,
+			);
+			name = "Longterm GymTests";
+			packageProductDependencies = (
+			);
+			productName = "Longterm GymTests";
+			productReference = 86E33C402FC35FBC0001D630 /* Longterm GymTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -82,6 +130,10 @@
 				TargetAttributes = {
 					86E33C252FC35FBB0001D630 = {
 						CreatedOnToolsVersion = 26.5;
+					};
+					86E33C452FC35FBC0001D630 = {
+						CreatedOnToolsVersion = 26.5;
+						TestTargetID = 86E33C252FC35FBB0001D630;
 					};
 				};
 			};
@@ -100,12 +152,20 @@
 			projectRoot = "";
 			targets = (
 				86E33C252FC35FBB0001D630 /* Longterm Gym */,
+				86E33C452FC35FBC0001D630 /* Longterm GymTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		86E33C242FC35FBB0001D630 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		86E33C432FC35FBC0001D630 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -122,7 +182,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		86E33C442FC35FBC0001D630 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		86E33C492FC35FBC0001D630 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 86E33C252FC35FBB0001D630 /* Longterm Gym */;
+			targetProxy = 86E33C4A2FC35FBC0001D630 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		86E33C2F2FC35FBC0001D630 /* Debug */ = {
@@ -267,7 +342,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "TIAN.Longterm-Gym";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = Longterm;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -299,7 +374,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "TIAN.Longterm-Gym";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = Longterm;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -307,6 +382,50 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		86E33C462FC35FBC0001D630 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8256HF43H5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "TIAN.Longterm-GymTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Longterm.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Longterm";
+			};
+			name = Debug;
+		};
+		86E33C472FC35FBC0001D630 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8256HF43H5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "TIAN.Longterm-GymTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Longterm.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Longterm";
 			};
 			name = Release;
 		};
@@ -327,6 +446,15 @@
 			buildConfigurations = (
 				86E33C322FC35FBC0001D630 /* Debug */,
 				86E33C332FC35FBC0001D630 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		86E33C482FC35FBC0001D630 /* Build configuration list for PBXNativeTarget "Longterm GymTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				86E33C462FC35FBC0001D630 /* Debug */,
+				86E33C472FC35FBC0001D630 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
