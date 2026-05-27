@@ -11,6 +11,11 @@ enum NotificationManager {
     static let blockCategoryId = "BLOCK_CATEGORY"
     static let doneActionId = "DONE_ACTION"
     static let skipActionId = "SKIP_ACTION"
+    private static let reminderSoundFilenames = [
+        "notificationSound.wav",
+        "notificationSound2.wav",
+        "notificationSound3.wav"
+    ]
 
     static func registerCategories() {
         let done = UNNotificationAction(identifier: doneActionId,
@@ -52,20 +57,28 @@ enum NotificationManager {
         }
     }
 
+    static func rescheduleIfAuthorized(for run: Run,
+                                       blocks: [TimeBlock],
+                                       soundSlot: Int? = nil,
+                                       completion: @escaping (Bool) -> Void = { _ in }) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                reschedule(for: run, blocks: blocks, soundSlot: soundSlot)
+                completeAuthorization(true, completion: completion)
+            default:
+                completeAuthorization(false, completion: completion)
+            }
+        }
+    }
+
     static func scheduleTestReminder(completion: @escaping (Bool) -> Void = { _ in }) {
         requestAuthorizationIfNeeded { authorized in
             guard authorized else {
                 completion(false)
                 return
             }
-            let content = UNMutableNotificationContent()
-            content.title = "Test reminder"
-            content.body = "Reminders are working."
-            content.sound = .default
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 3, repeats: false)
-            let request = UNNotificationRequest(identifier: "test-reminder-\(UUID().uuidString)",
-                                                content: content,
-                                                trigger: trigger)
+            let request = testReminderRequest()
             UNUserNotificationCenter.current().add(request) { error in
                 DispatchQueue.main.async {
                     completion(error == nil)
@@ -74,15 +87,26 @@ enum NotificationManager {
         }
     }
 
-    /// Cancel any scheduled notifications for a run, then schedule a reminder near the middle of each pending set.
-    static func reschedule(for run: Run, blocks: [TimeBlock]) {
+    static func testReminderRequest() -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "Test reminder"
+        content.body = "Reminders are working."
+        content.sound = reminderSound()
+        return UNNotificationRequest(identifier: "test-reminder-\(UUID().uuidString)",
+                                     content: content,
+                                     trigger: nil)
+    }
+
+    /// Cancel any scheduled notifications for a run, then schedule a reminder when each pending set opens.
+    static func reschedule(for run: Run, blocks: [TimeBlock], soundSlot: Int? = nil) {
         let center = UNUserNotificationCenter.current()
         let runId = run.id.uuidString
-        let movementName = run.movement?.name ?? "your program"
+        let movementName = run.movement?.name ?? "your exercise"
         let unitType = run.movement?.unitType
         let now = Date()
+        let resolvedSoundSlot = soundSlot ?? stableSoundSlot(for: run)
         let entries = blocks
-            .filter { $0.state == .active || $0.state == .upcoming }
+            .filter { $0.state == .upcoming }
             .sorted { $0.startTime < $1.startTime }
             .compactMap { block -> (id: String, blockId: String, fireDate: Date, amount: Int)? in
                 guard let fireDate = reminderFireDate(for: block, now: now) else { return nil }
@@ -103,10 +127,10 @@ enum NotificationManager {
 
             for entry in entries {
                 let content = UNMutableNotificationContent()
-                content.title = "Next set"
+                content.title = "Set is open"
                 let unit = unitType?.label(for: entry.amount) ?? (entry.amount == 1 ? "rep" : "reps")
                 content.body = "\(movementName): \(entry.amount) \(unit)"
-                content.sound = .default
+                content.sound = reminderSound(forSoundSlot: resolvedSoundSlot)
                 content.categoryIdentifier = Self.blockCategoryId
                 content.userInfo = [
                     "blockId": entry.blockId,
@@ -129,13 +153,29 @@ enum NotificationManager {
     }
 
     static func reminderFireDate(for block: TimeBlock, now: Date = .now) -> Date? {
-        guard block.state == .active || block.state == .upcoming else { return nil }
+        guard block.state == .upcoming else { return nil }
         let duration = block.endTime.timeIntervalSince(block.startTime)
         guard duration > 0 else { return nil }
-        let halfway = block.startTime.addingTimeInterval(duration / 2)
         let minimumLead = now.addingTimeInterval(2)
-        let fireDate = max(halfway, minimumLead)
+        let fireDate = max(block.startTime, minimumLead)
         return fireDate < block.endTime ? fireDate : nil
+    }
+
+    static func soundSlot(for run: Run, among activeRuns: [Run]) -> Int {
+        var seenRunIds = Set<UUID>()
+        let orderedRuns = activeRuns
+            .filter { $0.state == .active && seenRunIds.insert($0.id).inserted }
+            .sorted { lhs, rhs in
+                if lhs.startedAt == rhs.startedAt {
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
+                return lhs.startedAt < rhs.startedAt
+            }
+        return orderedRuns.firstIndex { $0.id == run.id } ?? stableSoundSlot(for: run)
+    }
+
+    static func reminderSoundFilename(forSoundSlot soundSlot: Int) -> String {
+        reminderSoundFilenames[normalizedSoundSlot(soundSlot)]
     }
 
     static func cancel(blockId: UUID, for runId: UUID) {
@@ -156,5 +196,21 @@ enum NotificationManager {
         DispatchQueue.main.async {
             completion(authorized)
         }
+    }
+
+    private static func reminderSound(forSoundSlot soundSlot: Int = 0) -> UNNotificationSound {
+        UNNotificationSound(named: UNNotificationSoundName(reminderSoundFilename(forSoundSlot: soundSlot)))
+    }
+
+    private static func normalizedSoundSlot(_ soundSlot: Int) -> Int {
+        let count = reminderSoundFilenames.count
+        return ((soundSlot % count) + count) % count
+    }
+
+    private static func stableSoundSlot(for run: Run) -> Int {
+        let rawSlot = run.id.uuidString.unicodeScalars.reduce(0) { partial, scalar in
+            (partial &* 31) &+ Int(scalar.value)
+        }
+        return normalizedSoundSlot(rawSlot)
     }
 }

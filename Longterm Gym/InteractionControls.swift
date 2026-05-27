@@ -13,6 +13,8 @@ struct SlideToLogSetButton: View {
     @State private var committed = false
     @State private var crossedThreshold = false
     @State private var isDragging = false
+    @State private var isCommitting = false
+    @State private var impactPhase = 0
 
     private let height: CGFloat = 48
     private let knobSize: CGFloat = 38
@@ -24,38 +26,53 @@ struct SlideToLogSetButton: View {
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(PaperTheme.ink)
+                    .scaleEffect(x: impactPhase == 1 ? 0.992 : 1, y: impactPhase == 1 ? 0.97 : 1, anchor: .trailing)
+                    .shadow(color: .black.opacity(impactPhase == 1 ? 0.22 : 0.10),
+                            radius: impactPhase == 1 ? 3 : 1,
+                            x: 0,
+                            y: impactPhase == 1 ? 1 : 0)
 
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(PaperTheme.accent.opacity(0.28))
+                    .fill((committed ? PaperTheme.window : PaperTheme.accent).opacity(committed ? 0.42 : 0.28))
                     .frame(width: min(geo.size.width, offset + knobSize + 5))
 
-                Text(committed ? "Logged" : "Slide to log set")
+                Text(committed ? "Logged" : "Log set")
                     .font(.system(.body, design: .serif))
                     .foregroundStyle(PaperTheme.paper)
                     .frame(maxWidth: .infinity)
                     .opacity(committed ? 1 : 0.92)
 
+                Rectangle()
+                    .fill(PaperTheme.paper.opacity(impactPhase == 1 ? 0.42 : 0.18))
+                    .frame(width: impactPhase == 1 ? 5 : 3, height: knobSize)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 5)
+
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(PaperTheme.paper)
                     .frame(width: knobSize, height: knobSize)
                     .overlay(
-                        Image(systemName: "chevron.right")
+                        Image(systemName: committed ? "checkmark" : "chevron.right")
                             .font(.headline)
-                            .foregroundStyle(PaperTheme.ink)
+                            .foregroundStyle(committed ? PaperTheme.window : PaperTheme.ink)
+                            .scaleEffect(committed ? 1.16 : 1)
                     )
                     .padding(5)
                     .offset(x: offset)
-                    .scaleEffect(isDragging ? 1.05 : 1)
-                    .shadow(color: .black.opacity(isDragging ? 0.18 : 0.08),
-                            radius: isDragging ? 5 : 2,
+                    .scaleEffect(x: knobScale.width, y: knobScale.height, anchor: .trailing)
+                    .shadow(color: .black.opacity(knobShadow.opacity),
+                            radius: knobShadow.radius,
                             x: 0,
-                            y: isDragging ? 2 : 1)
+                            y: knobShadow.y)
             }
             .contentShape(Rectangle())
             .gesture(dragGesture(maxOffset: maxOffset))
             .animation(.spring(response: 0.18, dampingFraction: 0.8), value: isDragging)
+            .animation(PaperMotion.setComplete, value: committed)
+            .animation(PaperMotion.sliderRebound, value: impactPhase)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Slide to log set")
+            .accessibilityLabel("Log set")
             .accessibilityHint("Drag the handle to the right to complete this set.")
             .accessibilityAction(named: "Log set") {
                 commit(maxOffset: maxOffset)
@@ -67,7 +84,7 @@ struct SlideToLogSetButton: View {
     private func dragGesture(maxOffset: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                guard !committed else { return }
+                guard !committed, !isCommitting else { return }
                 isDragging = true
                 var transaction = Transaction()
                 transaction.animation = nil
@@ -82,7 +99,7 @@ struct SlideToLogSetButton: View {
                 crossedThreshold = isPastThreshold
             }
             .onEnded { _ in
-                guard !committed else { return }
+                guard !committed, !isCommitting else { return }
                 isDragging = false
                 if offset >= maxOffset * completionThreshold {
                     commit(maxOffset: maxOffset)
@@ -93,13 +110,29 @@ struct SlideToLogSetButton: View {
     }
 
     private func commit(maxOffset: CGFloat) {
-        committed = true
+        guard !committed, !isCommitting else { return }
+        isCommitting = true
         isDragging = false
         crossedThreshold = false
-        withAnimation(.easeOut(duration: 0.16)) {
+        impactPhase = 0
+        let generator = UIImpactFeedbackGenerator(style: .rigid)
+        generator.prepare()
+        withAnimation(PaperMotion.sliderHit) {
             offset = maxOffset
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+            generator.impactOccurred(intensity: 1)
+            withAnimation(.easeOut(duration: 0.06)) {
+                impactPhase = 1
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            withAnimation(PaperMotion.sliderRebound) {
+                committed = true
+                impactPhase = 2
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
             onComplete()
             reset()
         }
@@ -111,7 +144,32 @@ struct SlideToLogSetButton: View {
             committed = false
             crossedThreshold = false
             isDragging = false
+            isCommitting = false
+            impactPhase = 0
         }
+    }
+
+    private var knobScale: CGSize {
+        if impactPhase == 1 {
+            return CGSize(width: 0.84, height: 1.14)
+        }
+        if committed || impactPhase == 2 {
+            return CGSize(width: 1.08, height: 0.96)
+        }
+        if isDragging {
+            return CGSize(width: 1.04, height: 1.02)
+        }
+        return CGSize(width: 1, height: 1)
+    }
+
+    private var knobShadow: (opacity: Double, radius: CGFloat, y: CGFloat) {
+        if impactPhase == 1 {
+            return (0.24, 2, 1)
+        }
+        if isDragging || isCommitting {
+            return (0.20, 5, 2)
+        }
+        return (0.08, 2, 1)
     }
 }
 
@@ -122,38 +180,15 @@ struct CompletionFlashOverlay: View {
         ZStack {
             if isVisible {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(PaperTheme.accent.opacity(0.08))
+                    .fill(PaperTheme.window.opacity(0.08))
                     .overlay(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .stroke(PaperTheme.accent.opacity(0.7), lineWidth: 1)
+                            .stroke(PaperTheme.window.opacity(0.7), lineWidth: 1)
                     )
                     .transition(.opacity.combined(with: .scale(scale: 1.01)))
                     .allowsHitTesting(false)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: isVisible)
-    }
-}
-
-struct UndoBanner: View {
-    let message: String
-    let onUndo: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(message)
-                .font(.system(.caption, design: .serif))
-                .foregroundStyle(PaperTheme.paper)
-            Spacer()
-            Button("Undo", action: onUndo)
-                .font(.system(.caption, design: .serif).weight(.semibold))
-                .foregroundStyle(PaperTheme.paper)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(PaperTheme.ink)
-        )
+        .animation(PaperMotion.quickFade, value: isVisible)
     }
 }

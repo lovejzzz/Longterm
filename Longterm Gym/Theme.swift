@@ -13,10 +13,19 @@ enum PaperTheme {
     static let muted = Color(red: 0.55, green: 0.52, blue: 0.46)
     static let wallBg = Color(red: 0.93, green: 0.90, blue: 0.83)
     static let accent = Color(red: 0.55, green: 0.18, blue: 0.12) // ink-red
+    static let window = Color(red: 0.18, green: 0.40, blue: 0.24)
 
     static let serif = Font.system(.body, design: .serif)
     static let serifTitle = Font.system(.title, design: .serif)
     static let serifLarge = Font.system(.largeTitle, design: .serif)
+}
+
+enum PaperMotion {
+    static let wallReorder = Animation.spring(response: 0.48, dampingFraction: 0.72, blendDuration: 0.12)
+    static let setComplete = Animation.spring(response: 0.30, dampingFraction: 0.54, blendDuration: 0.06)
+    static let sliderHit = Animation.interpolatingSpring(stiffness: 560, damping: 32)
+    static let sliderRebound = Animation.spring(response: 0.22, dampingFraction: 0.48, blendDuration: 0.04)
+    static let quickFade = Animation.easeOut(duration: 0.18)
 }
 
 struct PaperBackground: View {

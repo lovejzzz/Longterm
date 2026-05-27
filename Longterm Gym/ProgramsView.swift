@@ -2,9 +2,8 @@
 //  ProgramsView.swift
 //  Longterm Gym
 //
-//  Removed: the dedicated Programs tab was folded into the simplified
-//  Wall + Begin flow. File kept empty to avoid an Xcode project edit; can
-//  be safely deleted from the target whenever convenient.
+//  Intentionally empty. Program UI lives in BinderView because the target
+//  uses file-system synchronized groups and this placeholder is harmless.
 //
 
 import Foundation

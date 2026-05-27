@@ -10,6 +10,7 @@
 import SwiftUI
 import SwiftData
 import UserNotifications
+import Combine
 
 struct BeginProgramView: View {
     @Environment(\.dismiss) private var dismiss
@@ -32,30 +33,24 @@ struct BeginProgramView: View {
     @State private var endMinute: Int
     @State private var blackouts: [BlackoutDraft] = []
     @State private var reminderStatusText: String = "Reminder permission will be checked when you start."
+    @State private var startTimeWasEdited = false
 
     init(onCreated: @escaping (UUID) -> Void = { _ in }) {
         self.onCreated = onCreated
         let today = Calendar.current.startOfDay(for: .now)
         _startDate = State(initialValue: today)
         _endDate = State(initialValue: today)
-        // Default active window 9 – 21, but if today's already past 9, push start
-        // forward so we never propose a window in the past.
-        let cal = Calendar.current
-        let nowHour = cal.component(.hour, from: .now)
-        let nowMin = cal.component(.minute, from: .now)
-        // Round up to the next 5-minute boundary, capped at 23:55.
-        let nowMinuteOfDay = nowHour * 60 + nowMin
-        let nextSlot = min(23 * 60 + 55, ((nowMinuteOfDay + 4) / 5) * 5)
-        let defaultStart = AppSettings.defaultStartMinute
-        let defaultEnd = AppSettings.defaultEndMinute
-        let s = max(defaultStart, nextSlot)
-        _startMinute = State(initialValue: s)
-        _endMinute = State(initialValue: max(s + 60, defaultEnd))
+        let window = ReminderWindow.initial(savedEndMinute: AppSettings.defaultEndMinute)
+        _startMinute = State(initialValue: window.startMinute)
+        _endMinute = State(initialValue: window.endMinute)
+        _blackouts = State(initialValue: AppSettings.noReminderWindows(startMinute: window.startMinute,
+                                                                        endMinute: window.endMinute))
         _modifier = State(initialValue: AppSettings.defaultSetModifier)
     }
 
     @State private var modifier: Double = 0.3
     private let modifierChoices: [Double] = [0.2, 0.3, 0.4, 0.5]
+    private let reminderWindowTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     // MARK: derived
 
@@ -80,15 +75,13 @@ struct BeginProgramView: View {
     }
 
     /// Earliest active-start minute we can propose: usually 0, but if today
-    /// is the start date we cannot start a window in the past. Rounded up to
-    /// the next 5-minute boundary so the picker has stable steps.
+    /// is the start date we cannot start a window in the past.
     private var earliestStartMinute: Int {
         let cal = Calendar.current
         guard cal.startOfDay(for: startDate) == cal.startOfDay(for: .now) else { return 0 }
-        let h = cal.component(.hour, from: .now)
-        let m = cal.component(.minute, from: .now)
-        let now = h * 60 + m
-        return min(23 * 60 + 55, ((now + 4) / 5) * 5)
+        return ReminderWindow.adjusted(startMinute: 0,
+                                       endMinute: AppSettings.defaultEndMinute,
+                                       followsCurrentTime: true).startMinute
     }
 
     private var hasValidProgramFields: Bool {
@@ -115,8 +108,14 @@ struct BeginProgramView: View {
                 PaperBackground().ignoresSafeArea()
                 content
             }
-            .navigationTitle("Start Program")
+            .navigationTitle("Start Setup")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                syncReminderStart(now: .now)
+            }
+            .onReceive(reminderWindowTimer) { now in
+                syncReminderStart(now: now)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
@@ -128,36 +127,37 @@ struct BeginProgramView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            movementSection
-            maxAndGoalSection
-            modifierSection
-            datesSection
-            hoursSection
-            blackoutsSection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                movementSection
+                maxAndGoalSection
+                modifierSection
+                datesSection
+                hoursSection
+                blackoutsSection
 
-            Spacer(minLength: 0)
+                if !canStartNewProgram {
+                    Text("The Wall is full. End one active exercise before adding another.")
+                        .font(.system(.footnote, design: .serif))
+                        .foregroundStyle(PaperTheme.accent)
+                } else if hasValidProgramFields {
+                    Text(previewText)
+                        .font(.system(.footnote, design: .serif))
+                        .foregroundStyle(PaperTheme.inkSoft)
+                }
+                Text(reminderStatusText)
+                    .font(.system(.caption2, design: .serif))
+                    .foregroundStyle(PaperTheme.muted)
 
-            if !canStartNewProgram {
-                Text("The Wall is full. Archive one active program in Binder before starting another.")
-                    .font(.system(.footnote, design: .serif))
-                    .foregroundStyle(PaperTheme.accent)
-            } else if hasValidProgramFields {
-                Text(previewText)
-                    .font(.system(.footnote, design: .serif))
-                    .foregroundStyle(PaperTheme.inkSoft)
+                Button { begin() } label: {
+                    Text("Start Setup").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(InkButtonStyle(filled: true))
+                .disabled(!isValid)
             }
-            Text(reminderStatusText)
-                .font(.system(.caption2, design: .serif))
-                .foregroundStyle(PaperTheme.muted)
-
-            Button { begin() } label: {
-                Text("Start Program").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(InkButtonStyle(filled: true))
-            .disabled(!isValid)
+            .padding(20)
         }
-        .padding(20)
+        .scrollDismissesKeyboard(.interactively)
         .onAppear(perform: refreshReminderStatus)
     }
 
@@ -174,6 +174,12 @@ struct BeginProgramView: View {
                     .onChange(of: movementName) { _, newValue in
                         if let m = matchedMovement(name: newValue) {
                             unitType = m.unitType
+                            if maxText.isEmpty {
+                                maxText = "\(m.currentMax)"
+                            }
+                            if goalText.isEmpty {
+                                goalText = "\(m.defaultRunGoal)"
+                            }
                         }
                     }
                 Picker("", selection: $unitType) {
@@ -259,7 +265,7 @@ struct BeginProgramView: View {
 
     private var datesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionLabel("Program dates")
+            sectionLabel("Dates")
             HStack(spacing: 6) {
                 DatePicker("",
                            selection: $startDate,
@@ -271,13 +277,7 @@ struct BeginProgramView: View {
                             endDate = newStart
                         }
                         // Re-clamp the active window's start to the new earliest.
-                        let earliest = earliestStartMinute
-                        if startMinute < earliest {
-                            startMinute = earliest
-                            if endMinute <= startMinute {
-                                endMinute = min(23 * 60 + 55, startMinute + 60)
-                            }
-                        }
+                        syncReminderStart(now: .now)
                     }
                 Text("→").foregroundStyle(PaperTheme.muted)
                 DatePicker("",
@@ -302,9 +302,12 @@ struct BeginProgramView: View {
                            selection: minuteBinding(
                                 get: { startMinute },
                                 set: { newVal in
-                                    startMinute = max(earliestStartMinute, min(newVal, 23 * 60 + 50))
+                                    startTimeWasEdited = true
+                                    startMinute = adjustedReminderWindow(startMinute: newVal,
+                                                                         endMinute: endMinute,
+                                                                         followsCurrentTime: false).startMinute
                                     if endMinute <= startMinute {
-                                        endMinute = min(23 * 60 + 55, startMinute + 5)
+                                        endMinute = min(ReminderWindow.latestEndMinute, startMinute + 1)
                                     }
                                 }),
                            displayedComponents: .hourAndMinute)
@@ -314,7 +317,9 @@ struct BeginProgramView: View {
                            selection: minuteBinding(
                                 get: { endMinute },
                                 set: { newVal in
-                                    endMinute = max(startMinute + 5, min(newVal, 23 * 60 + 55))
+                                    endMinute = adjustedReminderWindow(startMinute: startMinute,
+                                                                       endMinute: newVal,
+                                                                       followsCurrentTime: false).endMinute
                                 }),
                            displayedComponents: .hourAndMinute)
                     .labelsHidden()
@@ -345,19 +350,19 @@ struct BeginProgramView: View {
     private var blackoutsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                sectionLabel("Pause reminders")
+                sectionLabel("No reminder windows")
                 Spacer()
                 Button {
                     addBlackout()
                 } label: {
-                    Label("Add pause", systemImage: "plus")
+                    Label("Add window", systemImage: "plus")
                         .labelStyle(.titleAndIcon)
                         .font(.system(.footnote, design: .serif))
                         .foregroundStyle(PaperTheme.ink)
                 }
             }
             if blackouts.isEmpty {
-                Text("No pause windows.")
+                Text("No windows added.")
                     .font(.system(.footnote, design: .serif))
                     .foregroundStyle(PaperTheme.muted)
             } else {
@@ -463,7 +468,45 @@ struct BeginProgramView: View {
         return movements.first { $0.name.lowercased() == key }
     }
 
+    private func adjustedReminderWindow(startMinute: Int,
+                                        endMinute: Int,
+                                        followsCurrentTime: Bool,
+                                        now: Date = .now) -> (startMinute: Int, endMinute: Int) {
+        let cal = Calendar.current
+        guard cal.startOfDay(for: startDate) == cal.startOfDay(for: now) else {
+            let start = min(ReminderWindow.latestStartMinute, max(0, startMinute))
+            let end = min(ReminderWindow.latestEndMinute, max(endMinute, start + 1))
+            return (start, end)
+        }
+        return ReminderWindow.adjusted(startMinute: startMinute,
+                                       endMinute: endMinute,
+                                       followsCurrentTime: followsCurrentTime,
+                                       now: now,
+                                       calendar: cal)
+    }
+
+    private func syncReminderStart(now: Date) {
+        let adjusted = adjustedReminderWindow(startMinute: startMinute,
+                                              endMinute: endMinute,
+                                              followsCurrentTime: !startTimeWasEdited,
+                                              now: now)
+        if adjusted.startMinute != startMinute {
+            startMinute = adjusted.startMinute
+        }
+        if adjusted.endMinute != endMinute {
+            endMinute = adjusted.endMinute
+        }
+        blackouts = AppSettings.clampedNoReminderWindows(blackouts,
+                                                         startMinute: startMinute,
+                                                         endMinute: endMinute)
+    }
+
     private func begin() {
+        let reminderWindow = adjustedReminderWindow(startMinute: startMinute,
+                                                    endMinute: endMinute,
+                                                    followsCurrentTime: !startTimeWasEdited)
+        startMinute = reminderWindow.startMinute
+        endMinute = reminderWindow.endMinute
         guard isValid else { return }
         let cleanName = movementName.trimmingCharacters(in: .whitespaces)
 
@@ -473,8 +516,11 @@ struct BeginProgramView: View {
             movement = existing
             movement.unitTypeRaw = unitType.rawValue
             RunActions.updateMax(for: movement, to: maxRep, source: .manualEntry, in: context)
-            movement.activeStartMinute = startMinute
-            movement.activeEndMinute = endMinute
+            movement.defaultModifier = modifier
+            movement.defaultRunGoal = goal
+            movement.defaultPeriodDays = days
+            movement.activeStartMinute = reminderWindow.startMinute
+            movement.activeEndMinute = reminderWindow.endMinute
         } else {
             movement = MovementProfile(name: cleanName,
                                        unitType: unitType,
@@ -482,8 +528,8 @@ struct BeginProgramView: View {
                                        defaultModifier: modifier,
                                        defaultRunGoal: goal,
                                        defaultPeriodDays: days,
-                                       activeStartMinute: startMinute,
-                                       activeEndMinute: endMinute)
+                                       activeStartMinute: reminderWindow.startMinute,
+                                       activeEndMinute: reminderWindow.endMinute)
             context.insert(movement)
             RunActions.recordMaxHistory(for: movement, maxValue: maxRep, source: .manualEntry, in: context)
         }
@@ -502,15 +548,16 @@ struct BeginProgramView: View {
         let bs = blackouts.map { $0.startMinute }
         let be = blackouts.map { $0.endMinute }
 
-        let weeks = max(1, Int((Double(days) / 7.0).rounded(.up)))
+        let durationWeeks = max(1, Int((Double(days) / 7.0).rounded(.up)))
         let program = Program(name: cleanName,
                               type: .foundation,
                               movement: movement,
-                              durationWeeks: weeks,
+                              durationWeeks: durationWeeks,
                               startingMax: movement.currentMax,
                               modifier: modifier,
                               defaultRunGoal: goal,
                               defaultPeriodDays: days,
+                              plannedEndDate: runEnd,
                               defaultBlackoutStartMinutes: bs,
                               defaultBlackoutEndMinutes: be)
         program.startDate = cal.startOfDay(for: startDate)
@@ -522,8 +569,8 @@ struct BeginProgramView: View {
                       modifier: modifier,
                       workingAmount: perBlock,
                       periodDays: days,
-                      activeStartMinute: startMinute,
-                      activeEndMinute: endMinute,
+                      activeStartMinute: reminderWindow.startMinute,
+                      activeEndMinute: reminderWindow.endMinute,
                       blackoutStartMinutes: bs,
                       blackoutEndMinutes: be,
                       startedAt: runStart,
@@ -533,7 +580,11 @@ struct BeginProgramView: View {
         try? context.save()
         NotificationManager.requestAuthorizationIfNeeded { authorized in
             guard authorized else { return }
-            NotificationManager.reschedule(for: run, blocks: blocks)
+            NotificationManager.reschedule(
+                for: run,
+                blocks: blocks,
+                soundSlot: NotificationManager.soundSlot(for: run, among: activeRuns + [run])
+            )
         }
         onCreated(run.id)
         dismiss()

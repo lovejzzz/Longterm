@@ -9,6 +9,8 @@ import Combine
 
 struct WallView: View {
     @Environment(\.modelContext) private var context
+    @Binding private var focusedRunId: UUID?
+    @Binding private var tabBarHidden: Bool
     @Query(filter: #Predicate<Run> { $0.stateRaw == "active" },
            sort: [SortDescriptor(\Run.startedAt, order: .reverse)])
     private var activeRuns: [Run]
@@ -22,10 +24,17 @@ struct WallView: View {
     @State private var highlightedRunId: UUID?
     @State private var createdNoticeRunId: UUID?
     @State private var openedRunId: UUID?
-    @State private var pendingUndo: SetActionUndo?
-    @State private var recentlyCompletedBlockId: UUID?
+    @State private var detailRunId: UUID?
+    @State private var displayedRunIds: [UUID] = []
+    @State private var returnReorderPending = false
     @State private var now: Date = .now
-    private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: AppTiming.activeRunRefreshInterval, on: .main, in: .common).autoconnect()
+
+    init(focusedRunId: Binding<UUID?> = .constant(nil),
+         tabBarHidden: Binding<Bool> = .constant(false)) {
+        self._focusedRunId = focusedRunId
+        self._tabBarHidden = tabBarHidden
+    }
 
     var body: some View {
         NavigationStack {
@@ -62,13 +71,41 @@ struct WallView: View {
                 RunDestinationLoader(runId: id)
             }
             .onAppear {
-                tickAll()
+                let current = Date()
+                now = current
+                tickAll(now: current)
+                syncDisplayedOrder(animated: false)
                 syncNotifications()
             }
-            .onReceive(timer) { _ in
-                now = .now
-                if tickAll() {
+            .onReceive(timer) { current in
+                now = current
+                let changed = tickAll(now: current)
+                if openedRunId == nil && !returnReorderPending {
+                    syncDisplayedOrder(animated: changed)
+                }
+                if changed {
                     syncNotifications()
+                }
+            }
+            .onChange(of: actualOrderSignature) { _, _ in
+                guard openedRunId == nil, !returnReorderPending else { return }
+                syncDisplayedOrder(animated: true)
+            }
+            .onChange(of: focusedRunId) { _, runId in
+                guard let runId else { return }
+                syncDisplayedOrder(animated: true)
+                highlight(runId: runId)
+                focusedRunId = nil
+            }
+            .onChange(of: openedRunId) { _, runId in
+                tabBarHidden = runId != nil
+                if let runId {
+                    returnReorderPending = false
+                    detailRunId = runId
+                    syncDisplayedOrder(animated: false)
+                } else if let detailRunId {
+                    animateReturnFromDetail(runId: detailRunId)
+                    self.detailRunId = nil
                 }
             }
         }
@@ -85,33 +122,24 @@ struct WallView: View {
                         .padding(.horizontal, 4)
                 }
                 reminderStatusLine
-                if let pendingUndo {
-                    UndoBanner(message: pendingUndo.message) {
-                        RunActions.undo(pendingUndo, in: context)
-                        self.pendingUndo = nil
-                        syncNotifications()
-                    }
-                }
-                ForEach(orderedRuns, id: \.id) { run in
+                ForEach(Array(displayedRuns.enumerated()), id: \.element.id) { index, run in
                     WallPaperCard(
                         run: run,
                         blocks: blocks(for: run),
                         isHighlighted: highlightedRunId == run.id,
-                        isSecondary: hasActiveSet && run.id != primaryActionRunId,
-                        recentlyCompletedBlockId: recentlyCompletedBlockId,
-                        onOpen: { openedRunId = run.id },
-                        onLog: { block in log(block) },
-                        onSkip: { block in skip(block) }
+                        onOpen: { openedRunId = run.id }
                     )
+                    .zIndex(Double(displayedRuns.count - index))
                 }
                 if activeRuns.count >= 4 {
-                    Text("4 active programs. Archive one in Binder to add another.")
+                    Text("4 active exercises. End one before adding another.")
                         .font(.caption).foregroundStyle(PaperTheme.muted)
                         .padding(.top, 6)
                 }
             }
             .padding(16)
             .padding(.bottom, 72)
+            .animation(PaperMotion.wallReorder, value: displayedOrderSignature)
         }
     }
 
@@ -124,7 +152,7 @@ struct WallView: View {
             Text("across real life.")
                 .font(.system(.largeTitle, design: .serif))
                 .foregroundStyle(PaperTheme.ink)
-            Text("Start a program and The Wall will keep the next set in front of you.")
+            Text("Start a setup and The Wall will keep the active exercise here.")
                 .multilineTextAlignment(.center)
                 .font(.system(.body, design: .serif))
                 .foregroundStyle(PaperTheme.inkSoft)
@@ -132,7 +160,7 @@ struct WallView: View {
             Button {
                 showStart = true
             } label: {
-                Text("Start Program")
+                Text("Start First Setup")
                     .frame(minWidth: 140)
             }
             .buttonStyle(InkButtonStyle(filled: true))
@@ -142,70 +170,73 @@ struct WallView: View {
         .padding(32)
     }
 
-	    private var orderedRuns: [Run] {
-	        activeRuns.sorted { lhs, rhs in
-	            urgency(lhs) < urgency(rhs)
-	        }
-	    }
-
-	    private var canStartNewProgram: Bool {
-	        RunActions.canStartActiveRun(currentActiveRunCount: activeRuns.count)
-	    }
-
-    private var hasActiveSet: Bool {
-        activeRuns.contains { run in
-            blocks(for: run).contains { $0.state == .active }
+    private var orderedRuns: [Run] {
+        activeRuns.sorted { lhs, rhs in
+            urgency(lhs) < urgency(rhs)
         }
     }
 
-    private var primaryActionRunId: UUID? {
-        orderedRuns.first { run in
-            blocks(for: run).contains { $0.state == .active }
-        }?.id
+    private var actualOrderedRunIds: [UUID] {
+        orderedRuns.map(\.id)
     }
 
-	    @ViewBuilder
-	    private var reminderStatusLine: some View {
-	        if let fireDate = nextReminderFireDate {
-	            Text("Reminders on · next at \(short(fireDate))")
-	                .font(.system(.caption, design: .serif))
-	                .foregroundStyle(PaperTheme.muted)
-	                .frame(maxWidth: .infinity, alignment: .leading)
+    private var actualOrderSignature: String {
+        actualOrderedRunIds.map(\.uuidString).joined(separator: "|")
+    }
+
+    private var displayedRuns: [Run] {
+        let runsById = Dictionary(uniqueKeysWithValues: activeRuns.map { ($0.id, $0) })
+        var runs = displayedRunIds.compactMap { runsById[$0] }
+        let shownIds = Set(runs.map(\.id))
+        runs.append(contentsOf: orderedRuns.filter { !shownIds.contains($0.id) })
+        return runs
+    }
+
+    private var displayedOrderSignature: String {
+        displayedRuns.map(\.id.uuidString).joined(separator: "|")
+    }
+
+    private var canStartNewProgram: Bool {
+        RunActions.canStartActiveRun(currentActiveRunCount: activeRuns.count)
+    }
+
+    @ViewBuilder
+    private var reminderStatusLine: some View {
+        if let block = nextWallBlock {
+            Text(wallStatusText(for: block))
+                .font(.system(.caption, design: .serif))
+                .foregroundStyle(PaperTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
         }
     }
 
-    private var nextReminder: TimeBlock? {
+    private var nextWallBlock: TimeBlock? {
         var candidates: [TimeBlock] = []
         for run in activeRuns {
             candidates.append(contentsOf: blocks(for: run).filter { block in
                 block.state == .active || block.state == .upcoming
             })
         }
-	        return candidates.sorted { $0.startTime < $1.startTime }.first
-	    }
+        return candidates.sorted { $0.startTime < $1.startTime }.first
+    }
 
-	    private var nextReminderFireDate: Date? {
-	        nextReminder.flatMap { NotificationManager.reminderFireDate(for: $0) }
-	    }
-
-	    private var startNoticeText: String? {
-	        guard let id = createdNoticeRunId,
-	              let run = activeRuns.first(where: { $0.id == id }),
-	              let first = blocks(for: run).first(where: { $0.state == .active || $0.state == .upcoming }) else {
-	            return nil
-	        }
-	        let fireDate = NotificationManager.reminderFireDate(for: first) ?? first.startTime
-	        return "Program started. First reminder at \(short(fireDate))."
-	    }
+    private var startNoticeText: String? {
+        guard let id = createdNoticeRunId,
+              let run = activeRuns.first(where: { $0.id == id }),
+              let first = blocks(for: run).first(where: { $0.state == .active || $0.state == .upcoming }) else {
+            return nil
+        }
+        return "Added to The Wall. First set starts at \(short(first.startTime))."
+    }
 
     private func urgency(_ run: Run) -> TimeInterval {
         let bs = blocks(for: run)
         if let active = bs.first(where: { $0.state == .active }) {
-            return active.endTime.timeIntervalSinceNow
+            return active.endTime.timeIntervalSince(now)
         }
         if let next = bs.first(where: { $0.state == .upcoming }) {
-            return next.startTime.timeIntervalSinceNow + 1_000_000
+            return next.startTime.timeIntervalSince(now) + 1_000_000
         }
         return 10_000_000
     }
@@ -214,22 +245,60 @@ struct WallView: View {
         allBlocks.filter { $0.run?.id == run.id }.sorted { $0.index < $1.index }
     }
 
-	    @discardableResult
-	    private func tickAll() -> Bool {
-	        var changed = false
-	        for run in activeRuns {
-	            if RunActions.refresh(run: run, blocks: blocks(for: run), in: context) { changed = true }
-	        }
-	        return changed
-	    }
+    private func syncDisplayedOrder(animated: Bool) {
+        let next = actualOrderedRunIds
+        guard displayedRunIds != next else { return }
+        if animated {
+            withAnimation(PaperMotion.wallReorder) {
+                displayedRunIds = next
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                displayedRunIds = next
+            }
+        }
+    }
+
+    private func animateReturnFromDetail(runId: UUID) {
+        guard displayedRunIds != actualOrderedRunIds else { return }
+        returnReorderPending = true
+        highlight(runId: runId)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58) {
+            guard returnReorderPending else { return }
+            defer { returnReorderPending = false }
+            guard displayedRunIds != actualOrderedRunIds else { return }
+            syncDisplayedOrder(animated: true)
+        }
+    }
+
+    @discardableResult
+    private func tickAll(now: Date = .now) -> Bool {
+        var changed = false
+        for run in activeRuns {
+            if RunActions.refresh(run: run, blocks: blocks(for: run), now: now, in: context) { changed = true }
+        }
+        return changed
+    }
 
     private func syncNotifications() {
         guard activeRuns.contains(where: { $0.state == .active }) else { return }
-        NotificationManager.requestAuthorizationIfNeeded { authorized in
-            guard authorized else { return }
-            for run in activeRuns where run.state == .active {
-                NotificationManager.reschedule(for: run, blocks: blocks(for: run))
-            }
+        for run in activeRuns where run.state == .active {
+            NotificationManager.rescheduleIfAuthorized(
+                for: run,
+                blocks: blocks(for: run),
+                soundSlot: NotificationManager.soundSlot(for: run, among: activeRuns)
+            )
+        }
+    }
+
+    private func wallStatusText(for block: TimeBlock) -> String {
+        switch block.state {
+        case .active:
+            return "Current set open until \(short(block.endTime))"
+        default:
+            return "Next set starts at \(short(block.startTime))"
         }
     }
 
@@ -237,13 +306,9 @@ struct WallView: View {
         guard let id = pendingCreatedRunId else { return }
         pendingCreatedRunId = nil
         DispatchQueue.main.async {
-            highlightedRunId = id
+            syncDisplayedOrder(animated: true)
+            highlight(runId: id)
             createdNoticeRunId = id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                if highlightedRunId == id {
-                    highlightedRunId = nil
-                }
-            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
                 if createdNoticeRunId == id {
                     createdNoticeRunId = nil
@@ -252,33 +317,11 @@ struct WallView: View {
         }
     }
 
-    private func log(_ block: TimeBlock) {
-        guard let undo = RunActions.log(block: block, in: context) else { return }
-        showCompletion(for: block.id)
-        showUndo(undo)
-        syncNotifications()
-    }
-
-    private func skip(_ block: TimeBlock) {
-        guard let undo = RunActions.skip(block: block, in: context) else { return }
-        showUndo(undo)
-        syncNotifications()
-    }
-
-    private func showUndo(_ undo: SetActionUndo) {
-        pendingUndo = undo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            if pendingUndo?.id == undo.id {
-                pendingUndo = nil
-            }
-        }
-    }
-
-    private func showCompletion(for blockId: UUID) {
-        recentlyCompletedBlockId = blockId
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            if recentlyCompletedBlockId == blockId {
-                recentlyCompletedBlockId = nil
+    private func highlight(runId: UUID) {
+        highlightedRunId = runId
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            if highlightedRunId == runId {
+                highlightedRunId = nil
             }
         }
     }
@@ -308,7 +351,7 @@ struct RunDestinationLoader: View {
         } else {
             ZStack {
                 PaperBackground().ignoresSafeArea()
-                Text("Program not found.").foregroundStyle(PaperTheme.muted)
+                Text("Exercise not found.").foregroundStyle(PaperTheme.muted)
             }
         }
     }
@@ -318,76 +361,47 @@ private struct WallPaperCard: View {
     let run: Run
     let blocks: [TimeBlock]
     let isHighlighted: Bool
-    let isSecondary: Bool
-    let recentlyCompletedBlockId: UUID?
     let onOpen: () -> Void
-    let onLog: (TimeBlock) -> Void
-    let onSkip: (TimeBlock) -> Void
-    @State private var skipCandidate: TimeBlock?
 
     private var completed: Int { blocks.filter { $0.state == .completed }.count }
     private var total: Int { blocks.count }
     private var glyphTier: GlyphTier { GlyphTier.tier(forLifetime: run.movement?.lifetimeVolume ?? 0) }
+    private var sortedBlocks: [TimeBlock] { blocks.sorted { $0.index < $1.index } }
+    private var rowColumnCount: Int { PaperGridView.defaultColumnCount(for: total) }
     private var activeBlock: TimeBlock? { blocks.first(where: { $0.state == .active }) }
     private var nextBlock: TimeBlock? { blocks.first(where: { $0.state == .upcoming }) }
-    private var isCompletionFlashVisible: Bool {
-        guard let recentlyCompletedBlockId else { return false }
-        return blocks.contains { $0.id == recentlyCompletedBlockId }
+    private var currentRowBlocks: [TimeBlock] {
+        let ordered = sortedBlocks
+        guard let focus = activeBlock ?? nextBlock ?? ordered.last,
+              let focusPosition = ordered.firstIndex(where: { $0.id == focus.id }) else {
+            return []
+        }
+        let rowStart = (focusPosition / rowColumnCount) * rowColumnCount
+        let rowEnd = min(rowStart + rowColumnCount, ordered.count)
+        return Array(ordered[rowStart..<rowEnd])
     }
 
     var body: some View {
         PaperCard {
-            VStack(alignment: .leading, spacing: 12) {
-                // Header + grid are one large tap target. Wrapped in a plain
-                // Button so the whole region (including gaps between boxes)
-                // reliably opens the run — avoids the SwiftUI
-                // `.allowsHitTesting(false) + .onTapGesture` modifier pitfall
-                // we hit before. The inner Done/Skip buttons are siblings,
-                // so they keep their own taps.
-                Button(action: onOpen) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header
-                        if !isSecondary || isCompletionFlashVisible {
-                            PaperGridView(blocks: blocks,
-                                          glyphTier: glyphTier,
-                                          recentlyCompletedBlockId: recentlyCompletedBlockId) { _ in }
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .contentShape(Rectangle())
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 12) {
+                    header
+                    PaperGridView(blocks: currentRowBlocks,
+                                  glyphTier: glyphTier,
+                                  columnCount: rowColumnCount,
+                                  recentlyCompletedBlockId: nil) { _ in }
+                        .allowsHitTesting(false)
+                    footerLine
                 }
-                .buttonStyle(.plain)
-
-                if let active = activeBlock, !isSecondary {
-                    actionRow(active: active)
-                } else {
-                    Button(action: onOpen) {
-                        footerLine.contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
         .overlay(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .stroke(PaperTheme.accent.opacity(isHighlighted ? 0.95 : 0), lineWidth: isHighlighted ? 1.5 : 0)
         )
-        .overlay(CompletionFlashOverlay(isVisible: isCompletionFlashVisible))
         .shadow(color: PaperTheme.accent.opacity(isHighlighted ? 0.18 : 0), radius: 10, x: 0, y: 2)
-        .opacity(isSecondary && !isCompletionFlashVisible ? 0.84 : 1)
-        .confirmationDialog("Skip this set?", isPresented: skipConfirmBinding, titleVisibility: .visible) {
-            Button("Skip set", role: .destructive) {
-                if let skipCandidate {
-                    onSkip(skipCandidate)
-                }
-                skipCandidate = nil
-            }
-            Button("Keep set", role: .cancel) {
-                skipCandidate = nil
-            }
-        } message: {
-            Text("Skip only when you intentionally want this set counted as handled.")
-        }
     }
 
     private var header: some View {
@@ -399,12 +413,12 @@ private struct WallPaperCard: View {
                         .tracking(2)
                         .foregroundStyle(PaperTheme.muted)
                 }
-                Text(run.movement?.name ?? "Program")
+                Text(run.movement?.name ?? "Exercise")
                     .font(.system(.title2, design: .serif))
                     .foregroundStyle(PaperTheme.ink)
             }
             Spacer()
-            Text("\(completed)/\(total)")
+            Text("\(completed) of \(total) sets")
                 .font(.system(.subheadline, design: .serif))
                 .foregroundStyle(PaperTheme.inkSoft)
             Image(systemName: "chevron.right")
@@ -413,55 +427,18 @@ private struct WallPaperCard: View {
         }
     }
 
-    private func actionRow(active: TimeBlock) -> some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("\(active.requiredAmount)")
-                    .font(.system(size: 28, weight: .semibold, design: .serif))
-                    .foregroundStyle(PaperTheme.ink)
-                Text(unitLabel(for: active.requiredAmount))
-                    .font(.system(.subheadline, design: .serif))
-                    .foregroundStyle(PaperTheme.inkSoft)
-                Spacer()
-                CountdownLabel(end: active.endTime)
-                    .font(.caption)
-                    .foregroundStyle(PaperTheme.accent)
-            }
-            HStack(spacing: 8) {
-                Button { skipCandidate = active } label: {
-                    Text("Skip set").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(InkButtonStyle(filled: false))
-                .frame(width: 118)
-                SlideToLogSetButton {
-                    onLog(active)
-                }
-            }
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(PaperTheme.paper)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(PaperTheme.accent.opacity(0.6), lineWidth: 0.8))
-        )
-    }
-
     private var footerLine: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let active = activeBlock {
-                Text("Current set: \(active.requiredAmount) \(unitLabel(for: active.requiredAmount))")
-                    .font(.caption)
-                    .foregroundStyle(PaperTheme.muted)
-                CountdownLabel(end: active.endTime)
+                Spacer()
+                CountdownLabel(end: active.endTime, openColor: PaperTheme.window)
                     .font(.caption2)
-                    .foregroundStyle(PaperTheme.accent)
+                    .foregroundStyle(PaperTheme.window)
             } else if let next = nextBlock {
-                Text("Next set: \(next.requiredAmount) \(unitLabel(for: next.requiredAmount)) at \(short(next.startTime))")
-                    .font(.caption)
-                    .foregroundStyle(PaperTheme.muted)
-                CountdownLabel(end: next.startTime, purpose: .nextSet)
+                Spacer()
+                CountdownLabel(end: next.startTime, purpose: .nextSet, openColor: PaperTheme.window)
                     .font(.caption2)
-                    .foregroundStyle(PaperTheme.accent)
+                    .foregroundStyle(PaperTheme.muted)
             } else {
                 Text("All sets handled.")
                     .font(.caption)
@@ -471,22 +448,4 @@ private struct WallPaperCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func short(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "h:mm a"
-        return f.string(from: d)
-    }
-
-    private func unitLabel(for amount: Int) -> String {
-        run.movement?.unitType.label(for: amount) ?? (amount == 1 ? "rep" : "reps")
-    }
-
-    private var skipConfirmBinding: Binding<Bool> {
-        Binding(
-            get: { skipCandidate != nil },
-            set: { isPresented in
-                if !isPresented { skipCandidate = nil }
-            }
-        )
-    }
 }

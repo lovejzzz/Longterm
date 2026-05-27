@@ -6,125 +6,183 @@
 import SwiftUI
 import SwiftData
 
+private enum BinderRoute: Identifiable, Hashable {
+    case run(UUID)
+    case program(UUID)
+
+    var id: String {
+        switch self {
+        case .run(let id): return "run-\(id.uuidString)"
+        case .program(let id): return "program-\(id.uuidString)"
+        }
+    }
+}
+
 struct BinderView: View {
-    @Environment(\.modelContext) private var context
-    @Query(sort: [SortDescriptor(\MovementProfile.createdAt, order: .reverse)])
-    private var movements: [MovementProfile]
+    let onShowWallRun: (UUID) -> Void
+    @Binding private var tabBarHidden: Bool
+    @Query(sort: [SortDescriptor(\Program.createdAt, order: .reverse)])
+    private var programs: [Program]
     @Query private var allRuns: [Run]
-    @Query private var allBlocks: [TimeBlock]
+    @Query(filter: #Predicate<Run> { $0.stateRaw == "active" })
+    private var activeRuns: [Run]
+    @State private var setupProgram: Program?
+    @State private var setupMode: ProgramRunSetupMode = .repeatFromShelf
+    @State private var route: BinderRoute?
+
+    init(onShowWallRun: @escaping (UUID) -> Void = { _ in },
+         tabBarHidden: Binding<Bool> = .constant(false)) {
+        self.onShowWallRun = onShowWallRun
+        self._tabBarHidden = tabBarHidden
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 PaperTheme.wallBg.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 16) {
-                        odometerCard
-                        ForEach(activeMovements, id: \.id) { m in
-                            NavigationLink {
-                                MovementDetailView(movement: m)
-                            } label: {
-                                MovementSummaryCard(movement: m, runs: runs(for: m), blocks: blocks(for: m))
-                            }.buttonStyle(.plain)
-                        }
-                        if !shelvedMovements.isEmpty {
-                            Text("ARCHIVED EXERCISES").font(.system(.caption, design: .serif)).tracking(2).foregroundStyle(PaperTheme.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
-                            ForEach(shelvedMovements, id: \.id) { m in
-                                NavigationLink {
-                                    MovementDetailView(movement: m)
-                                } label: {
-                                    MovementSummaryCard(movement: m, runs: runs(for: m), blocks: blocks(for: m))
-                                        .opacity(0.56)
-                                }.buttonStyle(.plain)
-                            }
-                        }
-                        if movements.isEmpty {
-                            Text("Your Binder is empty.\nFinish a program and it will show up here.")
-                                .multilineTextAlignment(.center)
-                                .font(.system(.body, design: .serif))
-                                .foregroundStyle(PaperTheme.muted)
-                                .padding(40)
-                        }
-                    }
-                    .padding(16)
-                    .padding(.bottom, 72)
-                }
-            }
-            .navigationTitle("Binder")
-            .toolbarBackground(PaperTheme.wallBg, for: .navigationBar)
-        }
-    }
-
-    private var activeMovements: [MovementProfile] { movements.filter { !$0.shelved } }
-    private var shelvedMovements: [MovementProfile] { movements.filter { $0.shelved } }
-
-    private var loggedTotals: [(unit: UnitType, amount: Int)] {
-        UnitType.allCases.compactMap { unit in
-            let amount = movements
-                .filter { $0.unitType == unit }
-                .reduce(0) { $0 + $1.lifetimeVolume }
-            return amount > 0 ? (unit, amount) : nil
-        }
-    }
-
-    private var odometerCard: some View {
-        PaperCard {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("TOTAL LOGGED")
-                        .font(.system(.caption, design: .serif))
-                        .tracking(2)
-                        .foregroundStyle(PaperTheme.muted)
-                    Text(loggedTotals.count > 1 ? "Split by exercise unit." : "Across all exercises.")
-                        .font(.system(.caption, design: .serif))
-                        .foregroundStyle(PaperTheme.inkSoft)
-                }
-                Spacer()
-                if loggedTotals.count > 1 {
-                    HStack(spacing: 12) {
-                        ForEach(loggedTotals, id: \.unit.id) { total in
-                            compactLoggedTotal(total.amount, total.unit.short)
-                        }
-                    }
+                if programs.isEmpty {
+                    emptyPrograms
                 } else {
-                    let total = loggedTotals.first ?? (.reps, 0)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(total.amount.formatted())")
-                            .font(.system(size: 38, weight: .semibold, design: .serif))
-                        Text(total.unit.short)
-                            .font(.system(.caption, design: .serif).weight(.semibold))
-                            .foregroundStyle(PaperTheme.inkSoft)
-                    }
-                    .foregroundStyle(PaperTheme.ink)
+                    programsContent
                 }
+            }
+            .navigationTitle("Shelf")
+            .toolbarBackground(PaperTheme.wallBg, for: .navigationBar)
+            .sheet(isPresented: setupSheetBinding) {
+                if let setupProgram {
+                    ProgramRunSetupView(program: setupProgram,
+                                        activeRunCount: activeRuns.count,
+                                        mode: setupMode) { id in
+                        onShowWallRun(id)
+                    }
+                }
+            }
+            .navigationDestination(item: $route) { route in
+                switch route {
+                case .run(let id):
+                    RunDestinationLoader(runId: id)
+                case .program(let id):
+                    ProgramDestinationLoader(programId: id)
+                }
+            }
+            .onChange(of: route) { _, route in
+                tabBarHidden = route != nil
             }
         }
     }
 
-    private func compactLoggedTotal(_ amount: Int, _ unit: String) -> some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            Text("\(amount.formatted())")
-                .font(.system(.title2, design: .serif).weight(.semibold))
-                .foregroundStyle(PaperTheme.ink)
-            Text(unit.uppercased())
-                .font(.system(.caption2, design: .serif))
-                .tracking(1.2)
-                .foregroundStyle(PaperTheme.muted)
+    private var savedPrograms: [Program] {
+        programs.filter { activeRun(for: $0) == nil }
+    }
+
+    private var programsContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if savedPrograms.isEmpty {
+                    emptySavedSetups
+                } else {
+                    sectionHeader("On Shelf")
+                    ForEach(savedPrograms, id: \.id) { program in
+                        ProgramListCard(program: program,
+                                        runs: runs(for: program),
+                                        activeRun: nil,
+                                        canRepeatSetup: canRepeatSetup(for: program),
+                                        onOpenProgram: { openedProgram(program) },
+                                        onRepeatSetup: { showSetup(for: program) })
+                            .opacity(program.state == .active ? 1 : 0.82)
+                    }
+                }
+            }
+            .padding(16)
+            .padding(.bottom, 72)
         }
     }
 
-    private func runs(for m: MovementProfile) -> [Run] {
-        allRuns.filter { $0.movement?.id == m.id }
+    private var emptyPrograms: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Text("Shelf")
+                .font(PaperTheme.serifTitle)
+                .foregroundStyle(PaperTheme.ink)
+            Text("Setups appear here after you start from The Wall. Put one back when you want fresh work.")
+                .multilineTextAlignment(.center)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(PaperTheme.inkSoft)
+                .padding(.horizontal, 28)
+            Spacer()
+        }
+        .padding(32)
     }
-    private func blocks(for m: MovementProfile) -> [TimeBlock] {
-        let runIds = Set(runs(for: m).map { $0.id })
-        return allBlocks.filter { b in
-            if let r = b.run { return runIds.contains(r.id) }
+
+    private var emptySavedSetups: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("NO SAVED SETUPS YET")
+                .font(.system(.caption, design: .serif))
+                .tracking(2)
+                .foregroundStyle(PaperTheme.muted)
+            Text("Finish or end an exercise on The Wall, then it will be here to repeat.")
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(PaperTheme.inkSoft)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(.caption, design: .serif))
+            .tracking(2)
+            .foregroundStyle(PaperTheme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+    }
+
+    private func runs(for program: Program) -> [Run] {
+        allRuns
+            .filter { $0.program?.id == program.id }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    private func activeRun(for program: Program) -> Run? {
+        runs(for: program).first { $0.state == .active }
+    }
+
+    private func canRepeatSetup(for program: Program) -> Bool {
+        guard program.movement != nil,
+              activeRun(for: program) == nil,
+              RunActions.canStartActiveRun(currentActiveRunCount: activeRuns.count) else {
             return false
         }
+        return true
     }
+
+    private func openedProgram(_ program: Program) {
+        setupProgram = nil
+        route = .program(program.id)
+    }
+
+    private func showSetup(for program: Program) {
+        setupMode = setupMode(for: program)
+        setupProgram = program
+    }
+
+    private func setupMode(for program: Program) -> ProgramRunSetupMode {
+        if program.state == .active,
+           ProgramTimeline.endDate(for: program).map({ Date() < $0 }) ?? true {
+            return .continueProgram
+        }
+        return .repeatFromShelf
+    }
+
+    private var setupSheetBinding: Binding<Bool> {
+        Binding(
+            get: { setupProgram != nil },
+            set: { isPresented in
+                if !isPresented { setupProgram = nil }
+            }
+        )
+    }
+
 }
 
 private struct MovementSummaryCard: View {
@@ -138,7 +196,7 @@ private struct MovementSummaryCard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(movement.name).font(.system(.title3, design: .serif)).foregroundStyle(PaperTheme.ink)
-                        Text("max \(movement.currentMax) · \(movement.unitType.formatted(movement.lifetimeVolume)) logged")
+                        Text("max \(movement.currentMax) · total \(movement.unitType.formatted(movement.lifetimeVolume))")
                             .font(.caption).foregroundStyle(PaperTheme.muted)
                     }
                     Spacer()
@@ -149,6 +207,155 @@ private struct MovementSummaryCard: View {
             }
         }
     }
+}
+
+private struct ProgramListCard: View {
+    let program: Program
+    let runs: [Run]
+    let activeRun: Run?
+    let canRepeatSetup: Bool
+    let onOpenProgram: () -> Void
+    let onRepeatSetup: () -> Void
+
+    private var latestRun: Run? { runs.first }
+    private var snapshotGoal: Int { latestRun?.goal ?? program.defaultRunGoal }
+    private var snapshotPeriodDays: Int { latestRun?.periodDays ?? program.defaultPeriodDays }
+    private var snapshotModifier: Double { latestRun?.modifier ?? program.modifier }
+
+    var body: some View {
+        PaperCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Button(action: onOpenProgram) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        header
+                        setupSnapshot
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if activeRun != nil {
+                    wallStatusLine
+                } else {
+                    Button {
+                        onRepeatSetup()
+                    } label: {
+                        Text(actionTitle).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(InkButtonStyle(filled: true))
+                    .disabled(!canRepeatSetup)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(program.name)
+                    .font(.system(.title3, design: .serif))
+                    .foregroundStyle(PaperTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(PaperTheme.muted)
+                .padding(.top, 5)
+        }
+    }
+
+    private var setupSnapshot: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                snapshotStat("Max", unitAmount(maxValue))
+                snapshotStat("Set size", "\(Int((snapshotModifier * 100).rounded()))%")
+            }
+            Divider().background(PaperTheme.paperEdge)
+            HStack(alignment: .top, spacing: 12) {
+                snapshotStat("Duration", durationLabel)
+                snapshotStat("Total", unitAmount(snapshotGoal))
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func snapshotStat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label.uppercased())
+                .font(.system(.caption2, design: .serif))
+                .tracking(1.3)
+                .foregroundStyle(PaperTheme.muted)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(.callout, design: .serif))
+                .foregroundStyle(PaperTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var maxValue: Int {
+        if let movement = program.movement {
+            return movement.currentMax
+        }
+        return program.startingMax
+    }
+
+    private var durationLabel: String {
+        if snapshotPeriodDays == 1 {
+            return "1 day"
+        }
+        return "\(snapshotPeriodDays) days"
+    }
+
+    private var stateLabel: String {
+        if activeRun != nil {
+            return "On Wall"
+        }
+        switch program.state {
+        case .active: return "Saved"
+        case .completed: return "Complete"
+        case .paused: return "Paused"
+        case .abandoned: return "History"
+        }
+    }
+
+    private var actionTitle: String {
+        if activeRun != nil {
+            return stateLabel
+        }
+        return "Put on Wall"
+    }
+
+    private var wallStatusLine: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.grid.3x3")
+                .font(.caption)
+                .foregroundStyle(PaperTheme.inkSoft)
+            Text("On The Wall now")
+                .font(.system(.caption, design: .serif))
+                .foregroundStyle(PaperTheme.inkSoft)
+            Spacer()
+            Text("Do sets on Wall")
+                .font(.system(.caption2, design: .serif))
+                .foregroundStyle(PaperTheme.muted)
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(PaperTheme.paper.opacity(0.72))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(PaperTheme.paperEdge, lineWidth: 0.7))
+        )
+    }
+
+    private func unitAmount(_ value: Int) -> String {
+        program.movement?.unitType.formatted(value) ?? "\(value)"
+    }
+
 }
 
 struct HeatmapStrip: View {
@@ -226,6 +433,12 @@ struct MovementDetailView: View {
     }
 
     private var runs: [Run] { allRuns }
+    private var programs: [Program] {
+        allPrograms.sorted { $0.createdAt > $1.createdAt }
+    }
+    private var activePrograms: [Program] {
+        programs.filter { $0.state == .active }
+    }
     private var blocks: [TimeBlock] {
         let ids = Set(runs.map { $0.id })
         return allBlocks.filter { b in
@@ -241,6 +454,9 @@ struct MovementDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     PaperCard { header }
                     PaperCard { insights }
+                    if !activePrograms.isEmpty {
+                        PaperCard { activeProgramsSection }
+                    }
                     PaperCard {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Past year").font(.system(.subheadline, design: .serif)).foregroundStyle(PaperTheme.inkSoft)
@@ -344,15 +560,16 @@ struct MovementDetailView: View {
 
             HStack(alignment: .top, spacing: 8) {
                 statCol("Current max", "\(movement.currentMax)")
-                statCol("Total logged", movement.unitType.formatted(movement.lifetimeVolume))
-                statCol("Programs", "\(runs.count)")
+                statCol("Total", movement.unitType.formatted(movement.lifetimeVolume))
+                statCol("Setups", "\(programs.count)")
             }
         }
     }
 
     private var insights: some View {
-        let completedPrograms = runs.filter { $0.state == .completed }.count
-        let activePrograms = runs.filter { $0.state == .active }.count
+        let completedPrograms = programs.filter { $0.state == .completed }.count
+        let activePrograms = programs.filter { $0.state == .active }.count
+        let endedPrograms = programs.filter { $0.state == .abandoned }.count
         let completedSets = blocks.filter { $0.state == .completed }.count
         let handledSets = blocks.filter { $0.state == .completed || $0.state == .skipped || $0.state == .missed }.count
         let completionRate = handledSets == 0 ? 0 : Int((Double(completedSets) / Double(handledSets) * 100).rounded())
@@ -361,15 +578,45 @@ struct MovementDetailView: View {
                 .font(.system(.subheadline, design: .serif))
                 .foregroundStyle(PaperTheme.inkSoft)
             HStack(alignment: .top, spacing: 8) {
-                statCol("Active", "\(activePrograms)")
-                statCol("Complete", "\(completedPrograms)")
-                statCol("Logged sets", "\(completedSets)")
+                statCol("On Wall", "\(activePrograms)")
+                statCol("Done", "\(completedPrograms)")
+                statCol("Ended", "\(endedPrograms)")
                 statCol("Rate", handledSets == 0 ? "—" : "\(completionRate)%")
             }
             if let last = lastLoggedAt {
                 Text("Last logged \(relative(last)).")
                     .font(.system(.caption, design: .serif))
                     .foregroundStyle(PaperTheme.muted)
+            }
+        }
+    }
+
+    private var activeProgramsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("On The Wall")
+                .font(.system(.subheadline, design: .serif))
+                .foregroundStyle(PaperTheme.inkSoft)
+            ForEach(Array(activePrograms.enumerated()), id: \.element.id) { index, program in
+                NavigationLink {
+                    ProgramDetailView(program: program)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgramProgressView(program: program,
+                                            runs: runs(for: program),
+                                            blocks: blocks(for: program))
+                        HStack {
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(PaperTheme.muted)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if index < activePrograms.count - 1 {
+                    Divider().background(PaperTheme.paperEdge)
+                }
             }
         }
     }
@@ -400,9 +647,9 @@ struct MovementDetailView: View {
 
     private var runArchive: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Program history").font(.system(.subheadline, design: .serif)).foregroundStyle(PaperTheme.inkSoft)
+            Text("History").font(.system(.subheadline, design: .serif)).foregroundStyle(PaperTheme.inkSoft)
             if runs.isEmpty {
-                Text("No programs yet.").font(.caption).foregroundStyle(PaperTheme.muted)
+                Text("No history yet.").font(.caption).foregroundStyle(PaperTheme.muted)
             } else {
                 ForEach(runs, id: \.id) { r in
                     Button {
@@ -431,12 +678,24 @@ struct MovementDetailView: View {
         }
     }
 
+    private func runs(for program: Program) -> [Run] {
+        runs.filter { $0.program?.id == program.id }
+    }
+
+    private func blocks(for program: Program) -> [TimeBlock] {
+        let ids = Set(runs(for: program).map(\.id))
+        return blocks.filter { block in
+            guard let run = block.run else { return false }
+            return ids.contains(run.id)
+        }
+    }
+
     private var deleteMessage: String {
         let activeCount = runs.filter { $0.state == .active }.count
         if activeCount > 0 {
-            return "This will delete the exercise, cancel active reminders, and remove all active and archived program history."
+            return "This will delete the exercise, cancel active reminders, and remove all saved setup history."
         }
-        return "This will delete the exercise and remove all archived program history."
+        return "This will delete the exercise and remove all saved setup history."
     }
 
     private func deleteExercise() {

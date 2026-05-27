@@ -5,20 +5,26 @@
 
 import SwiftUI
 import SwiftData
+import Combine
 
 struct EditActiveProgramView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Bindable var run: Run
     @Query private var allBlocks: [TimeBlock]
+    @Query(filter: #Predicate<Run> { $0.stateRaw == "active" })
+    private var activeRuns: [Run]
 
     @State private var goalText: String
+    @State private var maxText: String
     @State private var modifier: Double
     @State private var startMinute: Int
     @State private var endMinute: Int
     @State private var blackouts: [BlackoutDraft]
+    @State private var startTimeWasEdited = false
 
     private let modifierChoices: [Double] = [0.2, 0.3, 0.4, 0.5]
+    private let reminderWindowTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     init(run: Run) {
         self._run = Bindable(wrappedValue: run)
@@ -26,20 +32,22 @@ struct EditActiveProgramView: View {
         self._allBlocks = Query(filter: #Predicate<TimeBlock> { $0.run?.id == runId },
                                 sort: [SortDescriptor(\.index, order: .forward)])
         _goalText = State(initialValue: "\(run.goal)")
+        _maxText = State(initialValue: "\(run.movement?.currentMax ?? max(1, run.workingAmount))")
         _modifier = State(initialValue: run.modifier)
-        _startMinute = State(initialValue: run.activeStartMinute)
-        _endMinute = State(initialValue: run.activeEndMinute)
+        let window = ReminderWindow.initial(savedEndMinute: run.activeEndMinute)
+        _startMinute = State(initialValue: window.startMinute)
+        _endMinute = State(initialValue: window.endMinute)
         _blackouts = State(initialValue: zip(run.blackoutStartMinutes, run.blackoutEndMinutes).map {
             BlackoutDraft(startMinute: $0.0, endMinute: $0.1)
         })
     }
 
     private var goal: Int { Int(goalText) ?? 0 }
+    private var maxValue: Int { Int(maxText) ?? 0 }
     private var perSet: Int {
-        guard let maxValue = run.movement?.currentMax else { return max(1, run.workingAmount) }
         return Scheduling.workingAmount(max: maxValue, modifier: modifier)
     }
-    private var isValid: Bool { goal > 0 && endMinute > startMinute }
+    private var isValid: Bool { goal > 0 && maxValue > 0 && endMinute > startMinute }
 
     var body: some View {
         NavigationStack {
@@ -48,6 +56,7 @@ struct EditActiveProgramView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         targetSection
+                        maxSection
                         setSizeSection
                         reminderSection
                         pauseSection
@@ -59,8 +68,14 @@ struct EditActiveProgramView: View {
                     .padding(20)
                 }
             }
-            .navigationTitle("Edit Program")
+            .navigationTitle("Edit Exercise")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                syncReminderStart(now: .now)
+            }
+            .onReceive(reminderWindowTimer) { now in
+                syncReminderStart(now: now)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
@@ -78,6 +93,23 @@ struct EditActiveProgramView: View {
             sectionLabel("Total target")
             HStack {
                 TextField("100", text: $goalText)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.plain)
+                    .font(.system(.title3, design: .serif))
+                    .foregroundStyle(PaperTheme.ink)
+                Text(run.movement?.unitType.short ?? "reps")
+                    .font(.system(.footnote, design: .serif))
+                    .foregroundStyle(PaperTheme.inkSoft)
+            }
+            Divider().background(PaperTheme.inkSoft.opacity(0.4))
+        }
+    }
+
+    private var maxSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("Current max")
+            HStack {
+                TextField("20", text: $maxText)
                     .keyboardType(.numberPad)
                     .textFieldStyle(.plain)
                     .font(.system(.title3, design: .serif))
@@ -133,9 +165,12 @@ struct EditActiveProgramView: View {
                            selection: minuteBinding(
                             get: { startMinute },
                             set: { newValue in
-                                startMinute = min(newValue, 23 * 60 + 50)
+                                startTimeWasEdited = true
+                                startMinute = ReminderWindow.adjusted(startMinute: newValue,
+                                                                      endMinute: endMinute,
+                                                                      followsCurrentTime: false).startMinute
                                 if endMinute <= startMinute {
-                                    endMinute = min(23 * 60 + 55, startMinute + 5)
+                                    endMinute = min(ReminderWindow.latestEndMinute, startMinute + 1)
                                 }
                             }),
                            displayedComponents: .hourAndMinute)
@@ -145,7 +180,9 @@ struct EditActiveProgramView: View {
                            selection: minuteBinding(
                             get: { endMinute },
                             set: { newValue in
-                                endMinute = max(startMinute + 5, min(newValue, 23 * 60 + 55))
+                                endMinute = ReminderWindow.adjusted(startMinute: startMinute,
+                                                                    endMinute: newValue,
+                                                                    followsCurrentTime: false).endMinute
                             }),
                            displayedComponents: .hourAndMinute)
                     .labelsHidden()
@@ -158,19 +195,19 @@ struct EditActiveProgramView: View {
     private var pauseSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                sectionLabel("Pause reminders")
+                sectionLabel("No reminder windows")
                 Spacer()
                 Button {
                     addBlackout()
                 } label: {
-                    Label("Add pause", systemImage: "plus")
+                    Label("Add window", systemImage: "plus")
                         .labelStyle(.titleAndIcon)
                         .font(.system(.footnote, design: .serif))
                         .foregroundStyle(PaperTheme.ink)
                 }
             }
             if blackouts.isEmpty {
-                Text("No pause windows.")
+                Text("No windows added.")
                     .font(.system(.footnote, design: .serif))
                     .foregroundStyle(PaperTheme.muted)
             } else {
@@ -240,87 +277,47 @@ struct EditActiveProgramView: View {
             .foregroundStyle(PaperTheme.muted)
     }
 
+    private func syncReminderStart(now: Date) {
+        let adjusted = ReminderWindow.adjusted(startMinute: startMinute,
+                                               endMinute: endMinute,
+                                               followsCurrentTime: !startTimeWasEdited,
+                                               now: now)
+        if adjusted.startMinute != startMinute {
+            startMinute = adjusted.startMinute
+        }
+        if adjusted.endMinute != endMinute {
+            endMinute = adjusted.endMinute
+        }
+    }
+
     private func save() {
+        let reminderWindow = ReminderWindow.adjusted(startMinute: startMinute,
+                                                     endMinute: endMinute,
+                                                     followsCurrentTime: !startTimeWasEdited)
+        startMinute = reminderWindow.startMinute
+        endMinute = reminderWindow.endMinute
         guard isValid else { return }
-        let sorted = allBlocks.sorted { $0.index < $1.index }
-        let handledStates: Set<BlockState> = [.completed, .missed, .skipped]
-        let handled = sorted.filter { handledStates.contains($0.state) }
-        let pending = sorted.filter { !handledStates.contains($0.state) }
-        let completedAmount = handled
-            .filter { $0.state == .completed }
-            .reduce(0) { $0 + ($1.loggedAmount ?? $1.requiredAmount) }
-        let remainingGoal = max(0, goal - completedAmount)
-
-        for (index, block) in handled.sorted(by: { $0.startTime < $1.startTime }).enumerated() {
-            block.index = index
-        }
-        for block in pending {
-            context.delete(block)
-        }
-
-        let blackoutStarts = blackouts.map(\.startMinute)
-        let blackoutEnds = blackouts.map(\.endMinute)
-        run.goal = goal
-        run.modifier = modifier
-        run.workingAmount = perSet
-        run.activeStartMinute = startMinute
-        run.activeEndMinute = endMinute
-        run.blackoutStartMinutes = blackoutStarts
-        run.blackoutEndMinutes = blackoutEnds
-        run.program?.modifier = modifier
-        run.program?.defaultRunGoal = goal
-        run.program?.defaultBlackoutStartMinutes = blackoutStarts
-        run.program?.defaultBlackoutEndMinutes = blackoutEnds
-
-        if remainingGoal == 0 {
-            RunActions.complete(run: run, in: context)
-            dismiss()
-            return
-        }
-
-        run.state = .active
-        run.endedAt = nil
-        let newBlocks = rebuildRemainingBlocks(remainingGoal: remainingGoal, startIndex: handled.count)
-        try? context.save()
-        NotificationManager.requestAuthorizationIfNeeded { authorized in
-            guard authorized else { return }
-            NotificationManager.reschedule(for: run, blocks: handled + newBlocks)
+        let configuration = ActiveRunEditConfig(goal: goal,
+                                                maxValue: maxValue,
+                                                modifier: modifier,
+                                                activeStartMinute: reminderWindow.startMinute,
+                                                activeEndMinute: reminderWindow.endMinute,
+                                                blackoutStartMinutes: blackouts.map(\.startMinute),
+                                                blackoutEndMinutes: blackouts.map(\.endMinute))
+        guard let editedBlocks = RunActions.editActiveRun(run,
+                                                          blocks: allBlocks,
+                                                          configuration: configuration,
+                                                          in: context) else { return }
+        if run.state == .active {
+            NotificationManager.requestAuthorizationIfNeeded { authorized in
+                guard authorized else { return }
+                NotificationManager.reschedule(
+                    for: run,
+                    blocks: editedBlocks,
+                    soundSlot: NotificationManager.soundSlot(for: run, among: activeRuns + [run])
+                )
+            }
         }
         dismiss()
-    }
-
-    private func rebuildRemainingBlocks(remainingGoal: Int, startIndex: Int) -> [TimeBlock] {
-        let count = Scheduling.totalBlocks(goal: remainingGoal, workingAmount: perSet)
-        let windows = Scheduling.generateBlockWindows(startedAt: .now,
-                                                       periodDays: daysRemaining(),
-                                                       activeStartMinute: startMinute,
-                                                       activeEndMinute: endMinute,
-                                                       blackoutStartMinutes: blackouts.map(\.startMinute),
-                                                       blackoutEndMinutes: blackouts.map(\.endMinute),
-                                                       totalBlocks: count)
-        let scheduled = perSet * max(0, windows.count - 1)
-        let lastAmount = max(1, remainingGoal - scheduled)
-        var created: [TimeBlock] = []
-        for (offset, window) in windows.enumerated() {
-            let amount = offset == windows.count - 1 ? lastAmount : perSet
-            let block = TimeBlock(run: run,
-                                  index: startIndex + offset,
-                                  startTime: window.start,
-                                  endTime: window.end,
-                                  requiredAmount: amount)
-            context.insert(block)
-            created.append(block)
-        }
-        if let last = windows.last {
-            run.endsAt = last.end
-        }
-        return created
-    }
-
-    private func daysRemaining() -> Int {
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: .now)
-        let end = cal.startOfDay(for: run.endsAt)
-        return max(1, (cal.dateComponents([.day], from: start, to: end).day ?? 0) + 1)
     }
 }

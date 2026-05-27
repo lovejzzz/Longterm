@@ -20,6 +20,7 @@ struct SettingsView: View {
 
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var testStatusText: String?
+    @State private var defaultNoReminderWindows = AppSettings.defaultNoReminderWindows
 
     private let modifierChoices: [Double] = [0.2, 0.3, 0.4, 0.5]
 
@@ -39,7 +40,10 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .toolbarBackground(PaperTheme.wallBg, for: .navigationBar)
-            .onAppear(perform: refreshNotificationStatus)
+            .onAppear {
+                defaultNoReminderWindows = AppSettings.defaultNoReminderWindows
+                refreshNotificationStatus()
+            }
         }
     }
 
@@ -102,6 +106,7 @@ struct SettingsView: View {
                                         if defaultEndMinute <= defaultStartMinute {
                                             defaultEndMinute = min(23 * 60 + 55, defaultStartMinute + 60)
                                         }
+                                        clampDefaultNoReminderWindows()
                                     }),
                                    displayedComponents: .hourAndMinute)
                             .labelsHidden()
@@ -111,10 +116,41 @@ struct SettingsView: View {
                                     get: { defaultEndMinute },
                                     set: { newValue in
                                         defaultEndMinute = max(defaultStartMinute + 5, min(newValue, 23 * 60 + 55))
+                                        clampDefaultNoReminderWindows()
                                     }),
                                    displayedComponents: .hourAndMinute)
                             .labelsHidden()
                         Spacer()
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("NO REMINDER WINDOWS")
+                            .font(.system(.caption2, design: .serif))
+                            .tracking(1.5)
+                            .foregroundStyle(PaperTheme.muted)
+                        Spacer()
+                        Button {
+                            addDefaultNoReminderWindow()
+                        } label: {
+                            Label("Add window", systemImage: "plus")
+                        }
+                        .font(.system(.caption, design: .serif))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(PaperTheme.ink)
+                    }
+
+                    if defaultNoReminderWindows.isEmpty {
+                        Text("No windows added.")
+                            .font(.system(.caption, design: .serif))
+                            .foregroundStyle(PaperTheme.muted)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(defaultNoReminderWindows.indices, id: \.self) { index in
+                                defaultNoReminderWindowRow(index: index)
+                            }
+                        }
                     }
                 }
 
@@ -158,7 +194,7 @@ struct SettingsView: View {
                     .tracking(2)
                     .foregroundStyle(PaperTheme.muted)
                 HStack {
-                    stat("Programs", "\(allRuns.count)")
+                    stat("Work", "\(allRuns.count)")
                     stat("Logged", "\(loggedAmount.formatted())")
                     stat("Complete", "\(completedRuns)")
                 }
@@ -205,7 +241,7 @@ struct SettingsView: View {
 
     private var nextReminder: TimeBlock? {
         activeBlocks
-            .filter { $0.state == .active || $0.state == .upcoming }
+            .filter { $0.state == .upcoming }
             .sorted { $0.startTime < $1.startTime }
             .first
     }
@@ -227,11 +263,100 @@ struct SettingsView: View {
     }
 
     private func sendTestReminder() {
-        testStatusText = "Sending in 3 seconds..."
+        testStatusText = "Sending now..."
         NotificationManager.scheduleTestReminder { sent in
-            testStatusText = sent ? "Test reminder scheduled." : "Reminders are not available."
+            testStatusText = sent ? "Test reminder sent." : "Reminders are not available."
+            if sent {
+                rescheduleActiveReminders()
+            }
             refreshNotificationStatus()
         }
+    }
+
+    private func rescheduleActiveReminders() {
+        for run in allRuns where run.state == .active {
+            NotificationManager.reschedule(
+                for: run,
+                blocks: blocks(for: run),
+                soundSlot: NotificationManager.soundSlot(for: run, among: allRuns)
+            )
+        }
+    }
+
+    private func blocks(for run: Run) -> [TimeBlock] {
+        activeBlocks.filter { $0.run?.id == run.id }
+    }
+
+    @ViewBuilder
+    private func defaultNoReminderWindowRow(index: Int) -> some View {
+        if defaultNoReminderWindows.indices.contains(index) {
+            HStack(spacing: 8) {
+                DatePicker("",
+                           selection: minuteBinding(
+                            get: { defaultNoReminderWindows[index].startMinute },
+                            set: { newValue in
+                                let end = defaultNoReminderWindows[index].endMinute
+                                defaultNoReminderWindows[index].startMinute = max(
+                                    defaultStartMinute,
+                                    min(newValue, min(end - 5, defaultEndMinute - 5))
+                                )
+                                saveDefaultNoReminderWindows()
+                            }),
+                           displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Text("→")
+                    .font(.system(.caption, design: .serif))
+                    .foregroundStyle(PaperTheme.muted)
+                DatePicker("",
+                           selection: minuteBinding(
+                            get: { defaultNoReminderWindows[index].endMinute },
+                            set: { newValue in
+                                defaultNoReminderWindows[index].endMinute = min(
+                                    defaultEndMinute,
+                                    max(newValue, defaultNoReminderWindows[index].startMinute + 5)
+                                )
+                                saveDefaultNoReminderWindows()
+                            }),
+                           displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Spacer()
+                Button {
+                    defaultNoReminderWindows.remove(at: index)
+                    saveDefaultNoReminderWindows()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(PaperTheme.ink)
+                .accessibilityLabel("Delete no reminder window")
+            }
+        }
+    }
+
+    private func addDefaultNoReminderWindow() {
+        let midpoint = (defaultStartMinute + defaultEndMinute) / 2
+        let snappedStart = (midpoint / 5) * 5
+        let start = max(defaultStartMinute, min(snappedStart, defaultEndMinute - 5))
+        let end = min(defaultEndMinute, start + 30)
+        defaultNoReminderWindows.append(BlackoutDraft(startMinute: start, endMinute: end))
+        saveDefaultNoReminderWindows()
+    }
+
+    private func clampDefaultNoReminderWindows() {
+        defaultNoReminderWindows = AppSettings.clampedNoReminderWindows(
+            defaultNoReminderWindows,
+            startMinute: defaultStartMinute,
+            endMinute: defaultEndMinute
+        )
+        saveDefaultNoReminderWindows()
+    }
+
+    private func saveDefaultNoReminderWindows() {
+        AppSettings.saveNoReminderWindows(defaultNoReminderWindows,
+                                          startMinute: defaultStartMinute,
+                                          endMinute: defaultEndMinute)
     }
 
     private func openSystemSettings() {

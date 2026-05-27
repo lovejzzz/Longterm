@@ -8,11 +8,20 @@ import SwiftUI
 struct PaperGridView: View {
     let blocks: [TimeBlock]
     let glyphTier: GlyphTier
+    var columnCount: Int? = nil
     var recentlyCompletedBlockId: UUID? = nil
+    var onLongPress: (TimeBlock) -> Void = { _ in }
     let onTap: (TimeBlock) -> Void
 
     private var columns: Int {
-        let n = blocks.count
+        if let columnCount {
+            return max(1, columnCount)
+        }
+        return Self.defaultColumnCount(for: blocks.count)
+    }
+
+    static func defaultColumnCount(for blockCount: Int) -> Int {
+        let n = blockCount
         if n <= 9 { return 3 }
         if n <= 25 { return 5 }
         if n <= 49 { return 7 }
@@ -29,8 +38,20 @@ struct PaperGridView: View {
                             isRecentlyCompleted: recentlyCompletedBlockId == b.id)
                     .aspectRatio(1, contentMode: .fit)
                     .onTapGesture { onTap(b) }
+                    .onLongPressGesture(minimumDuration: 0.45) {
+                        onLongPress(b)
+                    }
+                    .zIndex(recentlyCompletedBlockId == b.id ? 1 : 0)
             }
         }
+        .animation(PaperMotion.setComplete, value: gridStateSignature)
+    }
+
+    private var gridStateSignature: String {
+        blocks
+            .sorted { $0.index < $1.index }
+            .map { "\($0.id.uuidString):\($0.stateRaw)" }
+            .joined(separator: "|")
     }
 }
 
@@ -54,6 +75,12 @@ struct PaperSquare: View {
                     .padding(3)
             }
         }
+        .scaleEffect(isRecentlyCompleted ? 1.06 : 1)
+        .shadow(color: PaperTheme.window.opacity(isRecentlyCompleted ? 0.22 : 0),
+                radius: isRecentlyCompleted ? 8 : 0,
+                x: 0,
+                y: 2)
+        .animation(PaperMotion.setComplete, value: isRecentlyCompleted)
     }
 
     @ViewBuilder
@@ -63,6 +90,8 @@ struct PaperSquare: View {
             setLabel
         case .active:
             ZStack {
+                ActiveSetClockFill(start: block.startTime, end: block.endTime)
+                    .padding(2)
                 Circle()
                     .stroke(PaperTheme.accent.opacity(0.45), lineWidth: 1)
                     .padding(2)
@@ -97,7 +126,7 @@ struct PaperSquare: View {
         VStack(spacing: 1) {
             Image(systemName: systemName)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isRecentlyCompleted ? PaperTheme.accent : PaperTheme.inkSoft.opacity(0.72))
+                .foregroundStyle(isRecentlyCompleted ? PaperTheme.window : PaperTheme.inkSoft.opacity(0.72))
                 .minimumScaleFactor(0.5)
             timeLabel
         }
@@ -161,29 +190,95 @@ struct PaperSquare: View {
     }
 }
 
+private struct ActiveSetClockFill: View {
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            let progress = progress(at: timeline.date)
+            ZStack {
+                Circle()
+                    .fill(PaperTheme.window.opacity(0.06))
+                ClockWedge(progress: progress)
+                    .fill(PaperTheme.window.opacity(0.26))
+            }
+            .clipShape(Circle())
+            .animation(.linear(duration: 1), value: progress)
+        }
+    }
+
+    private func progress(at date: Date) -> Double {
+        let duration = end.timeIntervalSince(start)
+        guard duration > 0 else { return 1 }
+        return min(1, max(0, date.timeIntervalSince(start) / duration))
+    }
+}
+
+private struct ClockWedge: Shape {
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let clamped = min(1, max(0, progress))
+        guard clamped > 0 else { return path }
+        if clamped >= 0.999 {
+            path.addEllipse(in: rect)
+            return path
+        }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        path.move(to: center)
+        path.addArc(center: center,
+                    radius: radius,
+                    startAngle: .degrees(-90),
+                    endAngle: .degrees(-90 + clamped * 360),
+                    clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct CompletionStamp: View {
-    @State private var scale: CGFloat = 1.6
+    @State private var scale: CGFloat = 1.75
     @State private var opacity: Double = 0
-    @State private var rotation: Double = -9
+    @State private var rotation: Double = -12
+    @State private var ringScale: CGFloat = 0.55
+    @State private var ringOpacity: Double = 0.48
+    @State private var checkScale: CGFloat = 0.25
 
     var body: some View {
         ZStack {
             Circle()
+                .stroke(PaperTheme.window.opacity(ringOpacity), lineWidth: 1.2)
+                .scaleEffect(ringScale)
+            Circle()
                 .fill(PaperTheme.paper.opacity(0.92))
             Circle()
-                .stroke(PaperTheme.accent, lineWidth: 1.4)
+                .stroke(PaperTheme.window, lineWidth: 1.4)
             Image(systemName: "checkmark")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(PaperTheme.accent)
+                .foregroundStyle(PaperTheme.window)
+                .scaleEffect(checkScale)
         }
         .scaleEffect(scale)
         .opacity(opacity)
         .rotationEffect(.degrees(rotation))
         .onAppear {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.58)) {
+            withAnimation(PaperMotion.setComplete) {
                 scale = 1
                 opacity = 1
                 rotation = 0
+                checkScale = 1
+            }
+            withAnimation(.easeOut(duration: 0.42).delay(0.08)) {
+                ringScale = 1.7
+                ringOpacity = 0
             }
         }
     }

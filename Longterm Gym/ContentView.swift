@@ -9,15 +9,23 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var selectedTab: AppTab = .wall
+    @State private var focusedWallRunId: UUID?
+    @State private var isTabBarHidden = false
 
     var body: some View {
         ZStack {
-            WallView()
+            WallView(focusedRunId: $focusedWallRunId,
+                     tabBarHidden: $isTabBarHidden)
                 .opacity(selectedTab == .wall ? 1 : 0)
                 .allowsHitTesting(selectedTab == .wall)
                 .accessibilityHidden(selectedTab != .wall)
 
-            BinderView()
+            BinderView(onShowWallRun: { runId in
+                selectedTab = .wall
+                DispatchQueue.main.async {
+                    focusedWallRunId = runId
+                }
+            }, tabBarHidden: $isTabBarHidden)
                 .opacity(selectedTab == .binder ? 1 : 0)
                 .allowsHitTesting(selectedTab == .binder)
                 .accessibilityHidden(selectedTab != .binder)
@@ -28,10 +36,15 @@ struct ContentView: View {
                 .accessibilityHidden(selectedTab != .settings)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SlimTabBar(selectedTab: $selectedTab)
-                .padding(.horizontal, 24)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+            if !isTabBarHidden {
+                SlimTabBar(selectedTab: $selectedTab)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+            }
+        }
+        .onChange(of: selectedTab) { _, _ in
+            isTabBarHidden = false
         }
     }
 }
@@ -46,7 +59,7 @@ private enum AppTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .wall: return "Wall"
-        case .binder: return "Binder"
+        case .binder: return "Shelf"
         case .settings: return "Settings"
         }
     }
@@ -54,7 +67,7 @@ private enum AppTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .wall: return "square.grid.3x3"
-        case .binder: return "folder"
+        case .binder: return "books.vertical"
         case .settings: return "gearshape"
         }
     }

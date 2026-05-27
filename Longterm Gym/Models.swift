@@ -36,45 +36,8 @@ enum ProgramState: String, Codable {
     case active, completed, paused, abandoned
 }
 
-enum ProgramType: String, Codable, CaseIterable, Identifiable {
+enum ProgramType: String, Codable {
     case foundation, volume, skillGroove, rehabReturn, openPractice
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .foundation: return "Foundation"
-        case .volume: return "Volume"
-        case .skillGroove: return "Skill Groove"
-        case .rehabReturn: return "Rehab / Return"
-        case .openPractice: return "Open Practice"
-        }
-    }
-    var blurb: String {
-        switch self {
-        case .foundation: return "Build a movement from a low max."
-        case .volume: return "Accumulate clean reps over time."
-        case .skillGroove: return "Frequent, low‑fatigue skill exposure."
-        case .rehabReturn: return "Gentle rebuilding after a break."
-        case .openPractice: return "Keep the movement alive — no fixed timeline."
-        }
-    }
-    var defaultModifier: Double {
-        switch self {
-        case .foundation: return 0.25
-        case .volume: return 0.30
-        case .skillGroove: return 0.35
-        case .rehabReturn: return 0.20
-        case .openPractice: return 0.30
-        }
-    }
-    var defaultDurationWeeks: Int? {
-        switch self {
-        case .foundation: return 8
-        case .volume: return 4
-        case .skillGroove: return 12
-        case .rehabReturn: return 4
-        case .openPractice: return nil
-        }
-    }
 }
 
 enum MaxSource: String, Codable {
@@ -136,6 +99,7 @@ final class Program {
     var typeRaw: String
     var startDate: Date
     var durationWeeks: Int?
+    var plannedEndDate: Date?
     var stateRaw: String
     var startingMax: Int
     var targetMax: Int?
@@ -163,6 +127,7 @@ final class Program {
          modifier: Double = 0.30,
          defaultRunGoal: Int = 60,
          defaultPeriodDays: Int = 5,
+         plannedEndDate: Date? = nil,
          defaultBlackoutStartMinutes: [Int] = [],
          defaultBlackoutEndMinutes: [Int] = []) {
         self.id = UUID()
@@ -170,6 +135,7 @@ final class Program {
         self.typeRaw = type.rawValue
         self.startDate = Date()
         self.durationWeeks = durationWeeks
+        self.plannedEndDate = plannedEndDate
         self.stateRaw = ProgramState.active.rawValue
         self.startingMax = startingMax
         self.targetMax = targetMax

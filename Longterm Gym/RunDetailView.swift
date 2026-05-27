@@ -13,14 +13,19 @@ struct RunDetailView: View {
     @Bindable var run: Run
 
     @Query private var allBlocks: [TimeBlock]
+    @Query private var allRuns: [Run]
+    @Query(filter: #Predicate<Run> { $0.stateRaw == "active" })
+    private var activeRuns: [Run]
     @State private var now: Date = .now
     @State private var showAbandonConfirm = false
     @State private var showRetestSheet = false
     @State private var showEditProgram = false
+    @State private var showRunSetup = false
+    @State private var openedRunId: UUID?
     @State private var skipCandidate: TimeBlock?
-    @State private var pendingUndo: SetActionUndo?
+    @State private var undoCandidate: TimeBlock?
     @State private var recentlyCompletedBlockId: UUID?
-    private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: AppTiming.activeRunRefreshInterval, on: .main, in: .common).autoconnect()
 
     init(run: Run) {
         self._run = Bindable(wrappedValue: run)
@@ -30,6 +35,28 @@ struct RunDetailView: View {
     }
 
     private var blocks: [TimeBlock] { allBlocks }
+    private var programRuns: [Run] {
+        guard let programId = run.program?.id else { return [] }
+        return allRuns
+            .filter { $0.program?.id == programId }
+            .sorted { $0.startedAt < $1.startedAt }
+    }
+    private var programHasActiveRun: Bool {
+        programRuns.contains { $0.state == .active }
+    }
+    private var canStartNextRun: Bool {
+        guard let program = run.program,
+              run.state != .active,
+              program.state == .active,
+              !programHasActiveRun else {
+            return false
+        }
+        if let endDate = ProgramTimeline.endDate(for: program),
+           now >= endDate {
+            return false
+        }
+        return RunActions.canStartActiveRun(currentActiveRunCount: activeRuns.count)
+    }
 
     private var completedAmount: Int {
         blocks.filter { $0.state == .completed }.reduce(0) { $0 + ($1.loggedAmount ?? $1.requiredAmount) }
@@ -52,18 +79,13 @@ struct RunDetailView: View {
                             progressBar
                             PaperGridView(blocks: blocks,
                                           glyphTier: glyphTier,
-                                          recentlyCompletedBlockId: recentlyCompletedBlockId) { _ in }
+                                          recentlyCompletedBlockId: recentlyCompletedBlockId,
+                                          onLongPress: prepareUndoIfAllowed) { _ in }
                             stats
                         }
                     }
                     .overlay(CompletionFlashOverlay(isVisible: recentlyCompletedBlockId != nil))
                     actions
-                    if let pendingUndo {
-                        UndoBanner(message: pendingUndo.message) {
-                            RunActions.undo(pendingUndo, in: context)
-                            self.pendingUndo = nil
-                        }
-                    }
                 }
                 .padding(16)
                 .padding(.bottom, 72)
@@ -71,38 +93,38 @@ struct RunDetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $openedRunId) { id in
+            RunDestinationLoader(runId: id)
+        }
         .toolbarBackground(PaperTheme.paper, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if run.state == .active {
-                        Button("Edit program") { showEditProgram = true }
-                        Button("End program early", role: .destructive) { showAbandonConfirm = true }
+                        Button("Edit exercise") { showEditProgram = true }
+                        Button("End exercise early", role: .destructive) { showAbandonConfirm = true }
                     }
-                    #if DEBUG
-                    Button("debug: mark 1st done") { debugForceState(.completed, at: 0) }
-                    Button("debug: mark 2nd missed") { debugForceState(.missed, at: 1) }
-                    Button("debug: mark 3rd skipped") { debugForceState(.skipped, at: 2) }
-                    #endif
                 } label: {
                     Image(systemName: "ellipsis.circle").foregroundStyle(PaperTheme.ink)
                 }
             }
         }
         .onAppear {
-            refreshRunState(now: .now)
+            let current = Date()
+            now = current
+            refreshRunState(now: current)
             checkRetestPrompt()
         }
-        .onReceive(timer) { _ in
-            now = .now
-            refreshRunState(now: now)
+        .onReceive(timer) { current in
+            now = current
+            refreshRunState(now: current)
             checkRetestPrompt()
         }
-        .confirmationDialog("End this program early?", isPresented: $showAbandonConfirm, titleVisibility: .visible) {
-            Button("End program", role: .destructive) { abandon() }
+        .confirmationDialog("End this exercise early?", isPresented: $showAbandonConfirm, titleVisibility: .visible) {
+            Button("End exercise", role: .destructive) { abandon() }
             Button("Keep going", role: .cancel) {}
         } message: {
-            Text("This program will move to Binder.")
+            Text("This setup will stay on the Shelf as history.")
         }
         .sheet(isPresented: $showRetestSheet) {
             if let m = run.movement {
@@ -111,6 +133,14 @@ struct RunDetailView: View {
         }
         .sheet(isPresented: $showEditProgram) {
             EditActiveProgramView(run: run)
+        }
+        .sheet(isPresented: $showRunSetup) {
+            if let program = run.program {
+                ProgramRunSetupView(program: program,
+                                    activeRunCount: activeRuns.count) { runId in
+                    openedRunId = runId
+                }
+            }
         }
         .confirmationDialog("Skip this set?", isPresented: skipConfirmBinding, titleVisibility: .visible) {
             Button("Skip set", role: .destructive) {
@@ -125,6 +155,19 @@ struct RunDetailView: View {
         } message: {
             Text("Skip only when you intentionally want this set counted as handled.")
         }
+        .confirmationDialog("Undo this set?", isPresented: undoConfirmBinding, titleVisibility: .visible) {
+            Button("Undo logged set", role: .destructive) {
+                if let undoCandidate {
+                    undo(block: undoCandidate)
+                }
+                undoCandidate = nil
+            }
+            Button("Keep set", role: .cancel) {
+                undoCandidate = nil
+            }
+        } message: {
+            Text("This puts the current set back while its time window is still open.")
+        }
     }
 
     // MARK: header
@@ -136,18 +179,9 @@ struct RunDetailView: View {
                     .tracking(2)
                     .foregroundStyle(PaperTheme.muted)
             }
-            Text(run.movement?.name ?? "Program")
+            Text(run.movement?.name ?? "Exercise")
                 .font(PaperTheme.serifLarge)
                 .foregroundStyle(PaperTheme.ink)
-            HStack(spacing: 8) {
-                Text(goalLabel)
-                Text("·")
-                Text("\(run.periodDays) day\(run.periodDays == 1 ? "" : "s")")
-                Text("·")
-                Text("set size \(Int(run.modifier * 100))%")
-            }
-            .font(.system(.subheadline, design: .serif))
-            .foregroundStyle(PaperTheme.inkSoft)
         }
     }
 
@@ -176,12 +210,13 @@ struct RunDetailView: View {
                 }
             }
             .frame(height: 4)
+            .animation(PaperMotion.setComplete, value: completedAmount)
         }
     }
 
     private var stats: some View {
         HStack(alignment: .top, spacing: 0) {
-            stat(label: "Set size", value: unitAmountLabel(run.workingAmount))
+            stat(label: "Set size", value: "\(Int((run.modifier * 100).rounded()))%")
             Divider().frame(height: 28)
             stat(label: "Sets", value: "\(blocks.count)")
             Divider().frame(height: 28)
@@ -190,17 +225,17 @@ struct RunDetailView: View {
         .padding(.top, 4)
     }
 
-    /// Last block's window end if available, falling back to the run's
-    /// nominal `endsAt`. Drops the date if it lands today.
+    /// Last block's window end if available, falling back to the run's nominal `endsAt`.
     private var endsLabel: String {
         let end = blocks.last?.endTime ?? run.endsAt
         let f = DateFormatter()
         if Calendar.current.isDateInToday(end) {
-            f.dateFormat = "h:mm a"
+            f.dateFormat = "h:mma"
+            return "\(f.string(from: end).uppercased()) TODAY"
         } else {
-            f.dateFormat = "MMM d, h:mm a"
+            f.dateFormat = "MM/dd h:mma"
+            return f.string(from: end).uppercased()
         }
-        return f.string(from: end)
     }
 
     private func stat(label: String, value: String) -> some View {
@@ -231,8 +266,6 @@ struct RunDetailView: View {
                 Text(unitAmountLabel(active.requiredAmount))
                     .font(.system(size: 44, weight: .semibold, design: .serif))
                     .foregroundStyle(PaperTheme.ink)
-                CountdownLabel(end: active.endTime)
-                    .font(.caption).foregroundStyle(PaperTheme.muted)
                 HStack {
                     Button {
                         skipCandidate = active
@@ -276,8 +309,18 @@ struct RunDetailView: View {
                 Text(stateText)
                     .font(.system(.title3, design: .serif))
                     .foregroundStyle(PaperTheme.ink)
-                Text("This program is archived.")
+                Text(inactiveRunDetailText)
                     .font(.caption).foregroundStyle(PaperTheme.muted)
+                if canStartNextRun {
+                    Button {
+                        showRunSetup = true
+                    } label: {
+                        Text("Continue Setup")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(InkButtonStyle(filled: true))
+                    .padding(.top, 8)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
@@ -286,43 +329,84 @@ struct RunDetailView: View {
 
     private var stateText: String {
         switch run.state {
-        case .completed: return "Program complete."
-        case .expired: return "Program ended."
-        case .abandoned: return "Program abandoned."
-        case .replaced: return "Program replaced."
+        case .completed: return "Work complete."
+        case .expired: return "Work ended."
+        case .abandoned: return "Work abandoned."
+        case .replaced: return "Work replaced."
         case .active: return ""
         }
     }
 
+    private var inactiveRunDetailText: String {
+        guard let program = run.program else { return "This work is archived." }
+        if program.state == .abandoned {
+            return "This setup has ended."
+        }
+        if program.state == .completed {
+            return "This setup is complete."
+        }
+        if programHasActiveRun {
+            return "The current work is already on The Wall."
+        }
+        if let endDate = ProgramTimeline.endDate(for: program),
+           now >= endDate {
+            return "The setup timeline is complete."
+        }
+        if !RunActions.canStartActiveRun(currentActiveRunCount: activeRuns.count) {
+            return "The Wall is full. End another active exercise before continuing."
+        }
+        return "Continue this setup with fresh work."
+    }
+
     private func log(block b: TimeBlock) {
-        if let undo = RunActions.log(block: b, in: context) {
+        if RunActions.log(block: b, in: context) != nil {
             showCompletion(for: b.id)
-            showUndo(undo)
         }
         if run.state != .active { checkRetestPrompt() }
     }
 
     private func skip(block b: TimeBlock) {
-        if let undo = RunActions.skip(block: b, in: context) {
-            showUndo(undo)
-        }
+        RunActions.skip(block: b, in: context)
         if run.state != .active { checkRetestPrompt() }
     }
 
-    private func showUndo(_ undo: SetActionUndo) {
-        pendingUndo = undo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            if pendingUndo?.id == undo.id {
-                pendingUndo = nil
-            }
+    private func prepareUndoIfAllowed(block: TimeBlock) {
+        guard currentUndoableCompletedBlock?.id == block.id else { return }
+        undoCandidate = block
+    }
+
+    private func undo(block: TimeBlock) {
+        if RunActions.undoCurrentCompletedBlock(
+            block,
+            now: .now,
+            in: context,
+            soundSlot: NotificationManager.soundSlot(for: run, among: activeRuns)
+        ) {
+            recentlyCompletedBlockId = nil
         }
     }
 
+    private var currentUndoableCompletedBlock: TimeBlock? {
+        guard let lastCompleted = blocks
+            .filter({ $0.state == .completed })
+            .sorted(by: { $0.index < $1.index })
+            .last,
+            now >= lastCompleted.startTime,
+            now < lastCompleted.endTime else {
+            return nil
+        }
+        return lastCompleted
+    }
+
     private func showCompletion(for blockId: UUID) {
-        recentlyCompletedBlockId = blockId
+        withAnimation(PaperMotion.setComplete) {
+            recentlyCompletedBlockId = blockId
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
             if recentlyCompletedBlockId == blockId {
-                recentlyCompletedBlockId = nil
+                withAnimation(PaperMotion.quickFade) {
+                    recentlyCompletedBlockId = nil
+                }
             }
         }
     }
@@ -349,20 +433,6 @@ struct RunDetailView: View {
 
     private func persist() { try? context.save() }
 
-    #if DEBUG
-    private func debugForceState(_ state: BlockState, at index: Int) {
-        let sorted = blocks.sorted { $0.index < $1.index }
-        guard index < sorted.count else { return }
-        let b = sorted[index]
-        b.state = state
-        if state == .completed {
-            b.loggedAmount = b.requiredAmount
-            b.loggedAt = .now
-        }
-        persist()
-    }
-    #endif
-
     private func shortDate(_ d: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "MMM d, h:mm a"
@@ -374,10 +444,6 @@ struct RunDetailView: View {
         return f.string(from: d)
     }
 
-    private var goalLabel: String {
-        unitAmountLabel(run.goal)
-    }
-
     private func unitAmountLabel(_ amount: Int) -> String {
         run.movement?.unitType.formatted(amount) ?? "\(amount) \(amount == 1 ? "rep" : "reps")"
     }
@@ -387,6 +453,15 @@ struct RunDetailView: View {
             get: { skipCandidate != nil },
             set: { isPresented in
                 if !isPresented { skipCandidate = nil }
+            }
+        )
+    }
+
+    private var undoConfirmBinding: Binding<Bool> {
+        Binding(
+            get: { undoCandidate != nil },
+            set: { isPresented in
+                if !isPresented { undoCandidate = nil }
             }
         )
     }

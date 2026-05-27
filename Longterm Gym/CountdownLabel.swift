@@ -17,10 +17,16 @@ struct CountdownLabel: View {
     let end: Date
     var prefix: String = ""
     var purpose: Purpose = .window
+    var openColor: Color? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            Text(formatted(at: ctx.date))
+            let text = Text(formatted(at: ctx.date))
+            if let color = foregroundColor(at: ctx.date) {
+                text.foregroundStyle(color)
+            } else {
+                text
+            }
         }
     }
 
@@ -57,6 +63,16 @@ struct CountdownLabel: View {
         switch purpose {
         case .window: return "window closing"
         case .nextSet: return "starting now"
+        }
+    }
+
+    private func foregroundColor(at now: Date) -> Color? {
+        guard let openColor else { return nil }
+        switch purpose {
+        case .window:
+            return openColor
+        case .nextSet:
+            return end <= now ? openColor : nil
         }
     }
 }

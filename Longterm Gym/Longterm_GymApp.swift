@@ -46,16 +46,17 @@ struct Longterm_GymApp: App {
 	        let mov = MovementProfile(name: "pushups", unitType: .reps, currentMax: 30)
 	        ctx.insert(mov)
 	        RunActions.recordMaxHistory(for: mov, maxValue: 30, source: .manualEntry, in: ctx)
-	        let prog = Program(name: "pushups", type: .volume, movement: mov,
-	                           durationWeeks: nil, startingMax: 30, modifier: 0.4,
-	                           defaultRunGoal: 60, defaultPeriodDays: 1)
-        ctx.insert(prog)
         let now = Date()
         let cal = Calendar.current
         let endMinute = 23 * 60
         let startMinute = min(22 * 60, cal.component(.hour, from: now) * 60
                               + cal.component(.minute, from: now) + 5)
         let runEnd = cal.date(bySettingHour: 23, minute: 0, second: 0, of: now) ?? now
+	        let prog = Program(name: "pushups", type: .foundation, movement: mov,
+	                           durationWeeks: 1, startingMax: 30, modifier: 0.4,
+	                           defaultRunGoal: 60, defaultPeriodDays: 1,
+	                           plannedEndDate: runEnd)
+        ctx.insert(prog)
 	        let run = Run(movement: mov, program: prog,
 	                      goal: 60, modifier: 0.4, workingAmount: Scheduling.workingAmount(max: 30, modifier: 0.4),
                       periodDays: 1,
